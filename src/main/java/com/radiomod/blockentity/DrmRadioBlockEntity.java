@@ -14,6 +14,7 @@ public class DrmRadioBlockEntity extends BlockEntity {
     private int frequencyKhz = 1000;
     @Nullable private BlockPos antennaPos;
     private boolean muted;
+    private int volume = 100;
     public DrmRadioBlockEntity(BlockPos pos, BlockState state) { super(Radio.DRM_RADIO_BLOCK_ENTITY.get(), pos, state); }
     public int getFrequencyKhz() { return frequencyKhz; }
     public void setFrequencyKhz(int value) { frequencyKhz = DrmSignal.clampFrequency(value); setChanged(); }
@@ -25,6 +26,16 @@ public class DrmRadioBlockEntity extends BlockEntity {
                 && (antenna instanceof LoopAntennaBlockEntity || antenna instanceof YagiAntennaBlockEntity)
                 && worldPosition.equals(antenna.getLinkedTransmitterPos());
     }
+    public int getVolume() { return volume; }
+
+    public void setVolume(int percent) {
+        int next = Math.clamp(percent, 0, 200);
+        if (volume != next) {
+            volume = next;
+            setChanged();
+        }
+    }
+
     public boolean isMuted() { return muted; }
     public void setMuted(boolean value) { muted = value; setChanged(); }
     @Override public void onLoad() {
@@ -40,11 +51,13 @@ public class DrmRadioBlockEntity extends BlockEntity {
         tag.putInt("FrequencyKhz", frequencyKhz);
         if (antennaPos != null) tag.putLong("AntennaPos", antennaPos.asLong());
         tag.putBoolean("Muted", muted);
+        tag.putInt("Volume", volume);
     }
     @Override protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         frequencyKhz = DrmSignal.clampFrequency(tag.getInt("FrequencyKhz"));
         antennaPos = tag.contains("AntennaPos") ? BlockPos.of(tag.getLong("AntennaPos")) : null;
         muted = tag.getBoolean("Muted");
+        volume = tag.contains("Volume") ? Math.clamp(tag.getInt("Volume"), 0, 200) : 100;
     }
 }

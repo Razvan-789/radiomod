@@ -17,7 +17,7 @@ public class SpectrumAnalyserItem extends Item {
         ItemStack stack = player.getItemInHand(hand);
         if (!level.isClientSide()) player.openMenu(new SimpleMenuProvider(
                 (id, inventory, owner) -> new SpectrumAnalyserMenu(id, inventory),
-                Component.translatable("container.radio.spectrum_analyser")));
+                Component.translatable("container.radio.spectrum_analyser")), buffer -> buffer.writeBoolean(false));
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }
 }

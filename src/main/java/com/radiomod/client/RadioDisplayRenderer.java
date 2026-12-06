@@ -79,7 +79,7 @@ public class RadioDisplayRenderer implements BlockEntityRenderer<RadioDisplayBlo
         if (source.radioPos() == null) {
             text(font, buffers, pose, "LINK RADIO", 8, 45, DIM, light);
         } else if (width == 1) {
-            if (source.singleMode() == 0 && (flags & RadioDisplayBlockEntity.LOGO) != 0 && data.logo().length == 256)
+            if (source.singleMode() == 0 && (flags & RadioDisplayBlockEntity.LOGO) != 0 && data.logo().length != 0)
                 logo(data.logo(), pose, buffers, 18, 7, 64, light);
             else if (source.singleMode() == 2) {
                 if ((flags & RadioDisplayBlockEntity.SIGNAL) != 0) {
@@ -105,7 +105,7 @@ public class RadioDisplayRenderer implements BlockEntityRenderer<RadioDisplayBlo
                 text(font, buffers, pose, bars(data.bars()), 132, 74, CYAN, light);
         } else {
             int left = 8;
-            if ((flags & RadioDisplayBlockEntity.LOGO) != 0 && data.logo().length == 256) {
+            if ((flags & RadioDisplayBlockEntity.LOGO) != 0 && data.logo().length != 0) {
                 logo(data.logo(), pose, buffers, 8, 13, 70, light);
                 left = 88;
             }
@@ -163,9 +163,10 @@ public class RadioDisplayRenderer implements BlockEntityRenderer<RadioDisplayBlo
         int key = Arrays.hashCode(pixels);
         ResourceLocation location = LOGOS.get(key);
         if (location == null) {
-            NativeImage image = new NativeImage(16, 16, false);
-            for (int py = 0; py < 16; py++) for (int px = 0; px < 16; px++) {
-                int argb = pixels[py * 16 + px];
+            int side = pixels.length == 4096 ? 64 : 16;
+            NativeImage image = new NativeImage(side, side, false);
+            for (int py = 0; py < side; py++) for (int px = 0; px < side; px++) {
+                int argb = pixels[py * side + px];
                 image.setPixelRGBA(px, py, (argb & 0xFF00FF00)
                         | ((argb & 0x00FF0000) >>> 16) | ((argb & 0x000000FF) << 16));
             }

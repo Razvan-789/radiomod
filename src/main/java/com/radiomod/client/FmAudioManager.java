@@ -1,6 +1,7 @@
 package com.radiomod.client;
 
 import com.radiomod.Radio;
+import com.radiomod.Config;
 import com.radiomod.blockentity.DabServerBlockEntity;
 import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.blockentity.DabTransmitterBlockEntity;
@@ -70,6 +71,9 @@ public final class FmAudioManager {
     private final ArrayBlockingQueue<byte[]> streamPcmQueue = new ArrayBlockingQueue<>(PCM_QUEUE_SIZE);
     private volatile double streamGain;
     private volatile double noiseGain;
+    private volatile double multipathDistortion;
+    private volatile double outputVolume;
+    private volatile boolean analogueAudio;
     private boolean initialized;
     private boolean failed;
     private String activeStreamUrl = "";
@@ -91,6 +95,9 @@ public final class FmAudioManager {
     }
 
     public void tick(Minecraft minecraft) {
+        outputVolume = minecraft.options.getSoundSourceVolume(net.minecraft.sounds.SoundSource.RECORDS)
+                * minecraft.options.getSoundSourceVolume(net.minecraft.sounds.SoundSource.MASTER)
+                * (Config.PORTABLE_RADIO_VOLUME.get() / 100.0);
         if (failed) {
             return;
         }
@@ -107,7 +114,8 @@ public final class FmAudioManager {
             setMix(0.0, 0.0);
             return;
         }
-        if (minecraft.screen instanceof SpectrumAnalyserScreen
+        if (minecraft.screen instanceof com.radiomod.client.screen.MagicDabScreen
+                || minecraft.screen instanceof SpectrumAnalyserScreen
                 || SpectrumAnalyserAudio.ownsBackgroundAudio(minecraft)) {
             pendingDabStation = "";
             stopStreamDecoder();
@@ -140,13 +148,18 @@ public final class FmAudioManager {
                     ? new TransmitterSample(reception.signalTenths() / 10.0, reception.snrTenths() / 10.0,
                     reception.streamUrl(), reception.sourceUrl()) : null;
             perfectUntilFail = true;
-        } else if (mode == RadioItem.MODE_DAB) {
+        } else if (mode == RadioItem.MODE_DAB || mode == RadioItem.MODE_FM_PLUS) {
+            perfectUntilFail = true;
             if (hasDx3InInventory(player) && RadioItem.isDx3Selected(player)
                     && !RadioItem.getDabStationSid(player).isBlank()) {
                 Dx3PlaybackState.Snapshot reception = Dx3PlaybackState.getFresh(player);
                 sample = reception == null ? null : new TransmitterSample(
                         reception.signalDbuv(), reception.snrDb(), reception.streamUrl(), reception.sourceUrl());
-            } else if (RadioItem.isTechnisatSelected(player)) {
+                if (reception != null && reception.analogAudio()) {
+                    perfectUntilFail = false;
+                    pendingDabStation = "";
+                }
+            } else if (RadioItem.isTechnisatSelected(player) || mode == RadioItem.MODE_FM_PLUS) {
                 // Technisat DAB needs a service selected from its explicit scan list.
                 sample = null;
             } else {
@@ -159,13 +172,14 @@ public final class FmAudioManager {
                     sample = findStrongestDab(player, DabChannel.byIndex(dabIndex).frequencyKhz());
                 }
             }
-            perfectUntilFail = true;
         } else {
             pendingDabStation = "";
             int tunedFrequencyKhz = SignalMath.clampFmFrequencyKhz(RadioItem.getFrequencyKhz(player));
             sample = findServerOrLocalFm(level, player.position(), tunedFrequencyKhz, player.isUnderWater());
         }
+        analogueAudio = !perfectUntilFail;
         if (sample == null || sample.streamUrl == null || sample.streamUrl.isBlank()) {
+            multipathDistortion = 0;
             if (perfectUntilFail) {
                 pendingDabStation = "";
                 stopStreamDecoder();
@@ -174,7 +188,7 @@ public final class FmAudioManager {
             if (activeStreamUrl.isBlank() || (now - lastValidSignalMs) >= SIGNAL_LOSS_GRACE_MS) {
                 stopStreamDecoder();
             }
-            setMix(0.0, perfectUntilFail ? 0.0 : 0.34);
+            setMix(0.0, perfectUntilFail ? 0.0 : 0.68);
             return;
         }
         lastValidSignalMs = System.currentTimeMillis();
@@ -184,7 +198,7 @@ public final class FmAudioManager {
         if (normalizedUrl.startsWith("radio-file://")) {
             if (perfectUntilFail) pendingDabStation = "";
             stopStreamDecoder();
-            setMix(0.0, perfectUntilFail ? 0.0 : 0.34);
+            setMix(0.0, perfectUntilFail ? 0.0 : 0.68);
             return;
         }
         if (perfectUntilFail) {
@@ -209,45 +223,16 @@ public final class FmAudioManager {
         }
 
         double effectiveSnrDb = sample.snrDb;
+        multipathDistortion = perfectUntilFail ? 0
+                : Math.clamp(com.radiomod.signal.ReceptionEnvironment.sample(level, player.position()).multipath() / 5.0, 0, 1);
         if (perfectUntilFail) {
             setMix(1.0, 0.0);
             return;
         }
-        double targetStreamGain;
-        double targetNoiseGain;
-        if (effectiveSnrDb >= STRONG_SNR_DB) {
-            targetStreamGain = 1.0;
-            targetNoiseGain = 0.015;
-        } else if (effectiveSnrDb >= HIGH_QUALITY_SNR_DB) {
-            double fade = Mth.clamp((STRONG_SNR_DB - effectiveSnrDb) / (STRONG_SNR_DB - HIGH_QUALITY_SNR_DB), 0.0, 1.0);
-            targetStreamGain = Mth.lerp(fade, 1.0, 0.88);
-            targetNoiseGain = Mth.lerp(fade, 0.015, 0.04);
-        } else if (effectiveSnrDb >= DISTURBANCE_START_SNR_DB) {
-            double fade = Mth.clamp((HIGH_QUALITY_SNR_DB - effectiveSnrDb) / (HIGH_QUALITY_SNR_DB - DISTURBANCE_START_SNR_DB), 0.0, 1.0);
-            targetStreamGain = Mth.lerp(fade, 0.88, 0.58);
-            targetNoiseGain = Mth.lerp(fade, 0.04, 0.12);
-        } else if (effectiveSnrDb >= DISTURBANCE_FULL_SNR_DB) {
-            double fade = Mth.clamp((DISTURBANCE_START_SNR_DB - effectiveSnrDb) / (DISTURBANCE_START_SNR_DB - DISTURBANCE_FULL_SNR_DB), 0.0, 1.0);
-            targetStreamGain = Mth.lerp(fade, 0.58, 0.24);
-            targetNoiseGain = Mth.lerp(fade, 0.12, 0.34);
-        } else {
-            double fade = Mth.clamp((DISTURBANCE_FULL_SNR_DB - effectiveSnrDb) / (DISTURBANCE_FULL_SNR_DB - FULL_STATIC_SNR_DB), 0.0, 1.0);
-            targetStreamGain = Mth.lerp(fade, 0.24, 0.0);
-            targetNoiseGain = Mth.lerp(fade, 0.34, 0.68);
-        }
-        double signalStaticFade = Mth.clamp(
-                (sample.signalDbuv - STATIC_DISTURB_SIGNAL_DBUV) / (STATIC_BEGIN_SIGNAL_DBUV - STATIC_DISTURB_SIGNAL_DBUV),
-                0.0,
-                1.0
-        );
-        targetStreamGain *= Mth.lerp(signalStaticFade, 0.18, 1.0);
-        targetNoiseGain = Math.max(targetNoiseGain, Mth.lerp(signalStaticFade, 0.62, 0.08));
-
-        if (sample.signalDbuv <= MIN_AUDIBLE_SIGNAL_DBUV) {
-            targetStreamGain = 0.0;
-            targetNoiseGain = Math.max(targetNoiseGain, 0.65);
-        }
-        setMix(targetStreamGain, targetNoiseGain);
+        var profile = com.radiomod.signal.FmAudioProfile.sample(true, sample.signalDbuv, effectiveSnrDb, 200,
+                com.radiomod.signal.ReceptionEnvironment.sample(level, player.position()).multipath());
+        multipathDistortion = profile.distortion();
+        setMix(profile.audio(), profile.noise());
     }
 
     private void ensureInitialized() {
@@ -296,9 +281,9 @@ public final class FmAudioManager {
             int chunkOffset = 0;
             int noiseState = 0x2468ACE1;
             short lastStreamSample = 0;
-            double smoothedStreamSample = 0.0;
             int restartWarmupFrames = 0;
             boolean waitingForPrebuffer = false;
+            var processor = new com.radiomod.signal.FmAudioProfile.Processor();
 
             while (!Thread.currentThread().isInterrupted()) {
                 double stream = streamGain;
@@ -308,7 +293,6 @@ public final class FmAudioManager {
                     chunk = null;
                     chunkOffset = 0;
                     lastStreamSample = 0;
-                    smoothedStreamSample = 0.0;
                     restartWarmupFrames = 2400;
                     waitingForPrebuffer = true;
                 }
@@ -352,15 +336,16 @@ public final class FmAudioManager {
                         }
                     }
 
-                    smoothedStreamSample += (streamSample - smoothedStreamSample) * STREAM_SAMPLE_SMOOTHING;
-                    streamSample = (short) Math.round(smoothedStreamSample);
+                    // Preserve the same PCM frequency response as the spectrum receiver.
 
                     noiseState = (noiseState * 1103515245) + 12345;
                     int centered = ((noiseState >>> 16) & 0xFFFF) - 32768;
                     short noiseSample = (short) Math.round(centered * 0.026);
 
                     double effectiveNoise = noise * Math.sqrt(Math.max(0.0, noise));
-                    int mixed = (int) Math.round((streamSample * stream) + (noiseSample * effectiveNoise));
+                    double distortion = multipathDistortion;
+                    double warped = processor.process(streamSample, (i / 2) % 2, analogueAudio, distortion);
+                    int mixed = (int) Math.round(((warped * stream) + (noiseSample * effectiveNoise)) * outputVolume);
                     mixed = Mth.clamp(mixed, Short.MIN_VALUE, Short.MAX_VALUE);
                     out[i] = (byte) (mixed & 0xFF);
                     out[i + 1] = (byte) ((mixed >> 8) & 0xFF);
@@ -408,7 +393,9 @@ public final class FmAudioManager {
                     overheadBlockCount,
                     underwater
             ) + transmitter.antennaGainToward(radioPosition);
-            double snrDb = SignalMath.calculateSnrDb(signalDbuv, noiseFloorDbuv);
+            signalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, signalDbuv);
+            double snrDb = com.radiomod.signal.FmSidebandInterference.analogueSnr(level, radioPosition, underwater,
+                    transmitter, tunedFrequencyKhz, 180, signalDbuv, noiseFloorDbuv);
             TransmitterSample sample = new TransmitterSample(signalDbuv, snrDb, transmitter.getStreamUrl());
             if (bestAny == null || signalDbuv > bestAny.signalDbuv) {
                 bestAny = sample;
@@ -431,31 +418,16 @@ public final class FmAudioManager {
             DabTransmitterBlockEntity transmitter = group.transmitter();
             double signalDbuv = group.signalDbuv();
             double snrDb = group.snrDb();
-            int mscState = transmitter.getErrorCorrection().decodeState(signalDbuv, snrDb, 0.8);
-            if (mscState <= 0) {
-                continue;
-            }
-            String streamUrl = resolveDabStationStream(transmitter);
-            TransmitterSample sample = new TransmitterSample(signalDbuv, snrDb, streamUrl);
-            if (!streamUrl.isBlank() && (best == null || signalDbuv > best.signalDbuv)) {
-                best = sample;
+            for (var station : group.ensemble().stations()) {
+                if (!station.streamUrl().isBlank()
+                        && station.protection(transmitter).decodeState(signalDbuv, snrDb) > 0) {
+                    if (best == null || signalDbuv > best.signalDbuv)
+                        best = new TransmitterSample(signalDbuv, snrDb, station.streamUrl());
+                    break;
+                }
             }
         }
         return best;
-    }
-
-    private String resolveDabStationStream(DabTransmitterBlockEntity transmitter) {
-        DabServerBlockEntity.DabEnsembleDefinition ensemble = transmitter.resolveBroadcastMux();
-        if (ensemble == null) {
-            return "";
-        }
-        for (DabServerBlockEntity.DabStationDefinition station : ensemble.stations()) {
-            String url = station.streamUrl();
-            if (url != null && !url.isBlank()) {
-                return url;
-            }
-        }
-        return "";
     }
 
     private static boolean hasRadioInInventory(Player player) {
@@ -470,7 +442,7 @@ public final class FmAudioManager {
             if (inventory.items.get(i).is(Radio.BLACK_DIGITAL_RADIO_ITEM.get())) {
                 return true;
             }
-            if (inventory.items.get(i).is(Radio.SONY_RADIO_ITEM.get()) || inventory.items.get(i).is(Radio.BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (inventory.items.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
             if (inventory.items.get(i).is(Radio.DX3_RADIO_ITEM.get())) {
                 return true;
             }
@@ -486,7 +458,7 @@ public final class FmAudioManager {
             if (inventory.offhand.get(i).is(Radio.BLACK_DIGITAL_RADIO_ITEM.get())) {
                 return true;
             }
-            if (inventory.offhand.get(i).is(Radio.SONY_RADIO_ITEM.get()) || inventory.offhand.get(i).is(Radio.BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (inventory.offhand.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
             if (inventory.offhand.get(i).is(Radio.DX3_RADIO_ITEM.get())) {
                 return true;
             }

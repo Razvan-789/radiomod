@@ -6,29 +6,28 @@ import java.util.Arrays;
 import java.util.Random;
 import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.entity.player.Player;
 
 /** Independent RDS group decoder for the spectrum receiver. Runs only on the server. */
 final class SpectrumRdsDecoder {
-    private static final WeakHashMap<Player, Decoder> DECODERS = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Decoder> DECODERS = new WeakHashMap<>();
     private SpectrumRdsDecoder() { }
 
-    static SyncSpectrumPayload.RdsReading sample(Player player, BlockPos pos,
+    static SyncSpectrumPayload.RdsReading sample(Object receiver, long tick, BlockPos pos,
             TransmitterBlockEntity tx, int frequencyKhz, double signalDbuv, double snrDb) {
-        Decoder decoder = DECODERS.computeIfAbsent(player, ignored -> new Decoder());
+        Decoder decoder = DECODERS.computeIfAbsent(receiver, ignored -> new Decoder());
         decoder.tune(frequencyKhz);
         if (pos == null || tx == null) return decoder.reading(false, false, 100);
         if (!tx.isRdsEnabled()) {
-            DECODERS.remove(player);
+            DECODERS.remove(receiver);
             return SyncSpectrumPayload.RdsReading.EMPTY;
         }
         int ber = signalDbuv > -10 && snrDb > -5
                 ? Dx3Catalog.rdsBerPercent(signalDbuv, snrDb) : 100;
         String source = pos.asLong() + ":" + frequencyKhz;
-        return decoder.sample(tx, source, ber, player.level().getGameTime());
+        return decoder.sample(tx, source, ber, tick);
     }
 
-    static void clear(Player player) { DECODERS.remove(player); }
+    static void clear(Object receiver) { DECODERS.remove(receiver); }
 
     private static final class Decoder {
         private final Random random = new Random();

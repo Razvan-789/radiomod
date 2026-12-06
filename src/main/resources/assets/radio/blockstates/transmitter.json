@@ -1,8 +1,49 @@
 {
   "variants": {
-    "facing=north": { "model": "radio:block/transmitter" },
-    "facing=east": { "model": "radio:block/transmitter", "y": 90 },
-    "facing=south": { "model": "radio:block/transmitter", "y": 180 },
-    "facing=west": { "model": "radio:block/transmitter", "y": 270 }
+    "facing=north,upgrade=0": {
+      "model": "radio:block/transmitter"
+    },
+    "facing=east,upgrade=0": {
+      "model": "radio:block/transmitter",
+      "y": 90
+    },
+    "facing=south,upgrade=0": {
+      "model": "radio:block/transmitter",
+      "y": 180
+    },
+    "facing=west,upgrade=0": {
+      "model": "radio:block/transmitter",
+      "y": 270
+    },
+    "facing=north,upgrade=1": {
+      "model": "radio:block/fm_plus_transmitter"
+    },
+    "facing=east,upgrade=1": {
+      "model": "radio:block/fm_plus_transmitter",
+      "y": 90
+    },
+    "facing=south,upgrade=1": {
+      "model": "radio:block/fm_plus_transmitter",
+      "y": 180
+    },
+    "facing=west,upgrade=1": {
+      "model": "radio:block/fm_plus_transmitter",
+      "y": 270
+    },
+    "facing=north,upgrade=2": {
+      "model": "radio:block/efm_plus_transmitter"
+    },
+    "facing=east,upgrade=2": {
+      "model": "radio:block/efm_plus_transmitter",
+      "y": 90
+    },
+    "facing=south,upgrade=2": {
+      "model": "radio:block/efm_plus_transmitter",
+      "y": 180
+    },
+    "facing=west,upgrade=2": {
+      "model": "radio:block/efm_plus_transmitter",
+      "y": 270
+    }
   }
 }

@@ -25,12 +25,19 @@ public class SonyRadioItem extends RadioItem {
     }
     public static boolean hasInInventory(Player player) {
         for (ItemStack stack : player.getInventory().items)
-            if (stack.is(Radio.SONY_RADIO_ITEM.get()) || stack.is(Radio.BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (stack.getItem() instanceof SonyRadioItem) return true;
         for (ItemStack stack : player.getInventory().offhand)
-            if (stack.is(Radio.SONY_RADIO_ITEM.get()) || stack.is(Radio.BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (stack.getItem() instanceof SonyRadioItem) return true;
         return false;
     }
-    public SonyRadioItem(Properties properties) { super(properties); }
+    private final boolean digitRadio;
+
+    public SonyRadioItem(Properties properties) { this(properties, false); }
+
+    public SonyRadioItem(Properties properties, boolean digitRadio) {
+        super(properties);
+        this.digitRadio = digitRadio;
+    }
 
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
@@ -39,10 +46,10 @@ public class SonyRadioItem extends RadioItem {
         setTechnisatSelected(player, false);
         setSonySelected(player, true);
         PortableDrmRadioItem.setSelected(player, false);
-        if (getMode(player) == MODE_DRM) setMode(player, MODE_FM);
+        if (getMode(player) == MODE_DRM || getMode(player) == MODE_FM_PLUS) setMode(player, MODE_FM);
         if (!level.isClientSide()) player.openMenu(new SimpleMenuProvider(
-                (id, inventory, owner) -> new RadioMenu(Radio.SONY_RADIO_MENU.get(), id, inventory, owner, stack),
-                Component.translatable("container.radio.sony")));
+                (id, inventory, owner) -> new RadioMenu(digitRadio ? Radio.DIGITRADIO_210_MENU.get() : Radio.SONY_RADIO_MENU.get(), id, inventory, owner, stack),
+                Component.translatable(digitRadio ? "container.radio.digitradio_210" : "container.radio.sony")));
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }
 }

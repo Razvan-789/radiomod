@@ -101,7 +101,7 @@ public class RegistryMenu extends AbstractContainerMenu {
                                 dab.getEnsembleName().isBlank() ? "No multiplex" : dab.getEnsembleName(),
                                 "No active services", "", countries);
                     } else for (DabServerBlockEntity.DabStationDefinition station : mux.stations()) {
-                        add(all, dab.getDabVersion().getLabel(), "", dab.getFrequencyKhz(), level, dimension, pos, dab.getPowerW(),
+                        add(all, station.version(dab).getLabel(), "", dab.getFrequencyKhz(), level, dimension, pos, dab.getPowerW(),
                                 station.label(), mux.name() + " · " + source(station.streamUrl()), station.sid(), countries);
                     }
                 } else if (level.getBlockEntity(pos) instanceof DrmTransmitterBlockEntity drm) {

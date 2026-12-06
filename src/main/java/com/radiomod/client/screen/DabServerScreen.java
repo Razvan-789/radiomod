@@ -44,6 +44,7 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     private EditBox labelInput;
     private EditBox dlsTextInput;
     private EditBox dlsUrlInput;
+    private Button encodingButton;
     private EditBox motUrlInput;
     private EditBox streamUrlInput;
     private Button streamHistoryButton;
@@ -70,6 +71,11 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         super.init();
         int left = leftPos;
         int top = topPos;
+
+        encodingButton = addRenderableWidget(Button.builder(Component.literal("SPI"), button -> {
+            if (stationDirty) saveStationForm();
+            minecraft.setScreen(new DabEncodingScreen(this, menu, menu.getMode() == DabServerMenu.MODE_STATION_DETAIL));
+        }).bounds(left + 288, top + 8, 96, 20).build());
 
         backButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.back"), button -> click(DabServerMenu.BUTTON_BACK))
                 .bounds(left + 12, top + 8, 60, 20).build());
@@ -284,7 +290,7 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
             case DabServerMenu.MODE_STATION_DETAIL -> Component.translatable("screen.radio.dab_server.mode_station_detail", menu.getStationLabel());
             default -> Component.translatable("screen.radio.dab_server.mode_ensembles");
         };
-        guiGraphics.drawString(font, heading, 84, 14, TEXT, false);
+        guiGraphics.drawString(font, font.plainSubstrByWidth(heading.getString(), 198), 84, 14, TEXT, false);
         guiGraphics.drawString(font, Component.translatable(mode == DabServerMenu.MODE_STATION_DETAIL
                 ? "screen.radio.dab_server.station_list" : "screen.radio.dab_server.mux_list"), 16, 50, TEXT, false);
         guiGraphics.drawString(font, Component.translatable(mode == DabServerMenu.MODE_STATIONS
@@ -317,10 +323,9 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
             guiGraphics.drawString(font, menu.getStatusMessage(), 204, 296, 0xFF9FE29F, false);
         }
         if (menu.getEnsembleCount() > 0) {
-            int used = menu.getMuxUsedKbps();
-            int capacity = menu.getMuxCapacityKbps();
-            guiGraphics.drawString(font, "MUX " + used + "/" + capacity + " kbps  "
-                    + menu.getMuxErrorCorrectionLabel(), 16, 296,
+            int used = menu.getMuxUsedUnits();
+            int capacity = menu.getMuxCapacityUnits();
+            guiGraphics.drawString(font, "MUX " + used + "/" + capacity + " CU", 16, 296,
                     used > capacity ? 0xFFFF7777 : MUTED_TEXT, false);
         }
     }
@@ -407,6 +412,8 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         licInput.visible = detail;
         dlsTextInput.visible = detail && !menu.isStationDlsUrlMode();
         dlsUrlInput.visible = detail && menu.isStationDlsUrlMode();
+        encodingButton.active = menu.getEnsembleCount() > 0 && (!detail || menu.getStationCount() > 0);
+        encodingButton.setMessage(Component.literal(detail ? "Service setup" : "MUX SPI"));
         motUrlInput.visible = detail;
         streamUrlInput.visible = detail;
         uploadAudioButton.visible = detail;

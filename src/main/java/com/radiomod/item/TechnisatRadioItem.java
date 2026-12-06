@@ -60,6 +60,7 @@ public class TechnisatRadioItem extends RadioItem {
         setDx3Selected(player, true);
         setTechnisatSelected(player, true);
         setSonySelected(player, false);
+        if (getMode(player) == MODE_FM_PLUS) setMode(player, MODE_FM);
         setDx3LinkId(player, "");
         if (!level.isClientSide()) player.openMenu(new SimpleMenuProvider((id, inventory, owner) ->
                 new Dx3Menu(id, inventory, owner, true),

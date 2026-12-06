@@ -48,12 +48,14 @@ public class WebserverBlock extends BaseEntityBlock {
         return level.isClientSide() ? null : createTickerHelper(type,
                 com.radiomod.Radio.WEBSERVER_BLOCK_ENTITY.get(), WebserverBlockEntity::tick);
     }
+    protected Component menuTitle() { return Component.translatable("container.radio.webserver"); }
+
     @Override protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                           Player player, BlockHitResult hit) {
         if (level.isClientSide()) return InteractionResult.SUCCESS;
         if (level.getBlockEntity(pos) instanceof WebserverBlockEntity) {
             player.openMenu(new SimpleMenuProvider((id, inv, owner) -> new WebTabletMenu(id, inv, pos),
-                    Component.translatable("container.radio.webserver")), buffer -> buffer.writeBlockPos(pos));
+                    menuTitle()), buffer -> buffer.writeBlockPos(pos));
             return InteractionResult.CONSUME;
         }
         return InteractionResult.PASS;
@@ -64,7 +66,7 @@ public class WebserverBlock extends BaseEntityBlock {
                     && webserver.antennaPos() != null
                     && level.getBlockEntity(webserver.antennaPos()) instanceof AntennaBlockEntity antenna
                     && pos.equals(antenna.getLinkedTransmitterPos())) antenna.setLinkedTransmitterPos(null);
-            TransmitterChunkLoading.releaseChunkIfUnused(level, pos);
+            if (!(this instanceof LaptopBlock)) TransmitterChunkLoading.releaseChunkIfUnused(level, pos);
         }
         super.onRemove(state, level, pos, next, moved);
     }

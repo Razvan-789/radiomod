@@ -32,12 +32,24 @@ public final class Dx3Catalog {
     private Dx3Catalog() {
     }
 
+    private static String programmeType(net.minecraft.nbt.CompoundTag service) {
+        String custom = service.getString("cpty").trim();
+        if (!custom.isEmpty()) return limit(custom, 90);
+        try {
+            return PtyNames.name(Math.clamp(Integer.parseInt(service.getString("pty")), 0, 31));
+        } catch (NumberFormatException ignored) {
+            return PtyNames.name(0);
+        }
+    }
+
     public static List<Dx3Station> scan(Player player) {
         Level level = player.level();
         Vec3 position = player.position();
         int overhead = SignalMath.countOverheadBlocks(level, position);
         double noise = SignalMath.calculateNoiseFloorDbuv(position);
         Map<String, Candidate> best = new HashMap<>();
+        java.util.Set<Integer> digitalFrequencies = new java.util.HashSet<>();
+        java.util.Set<String> digitalPis = new java.util.HashSet<>();
         for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
             if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm) {
                 int frequency = fm.getFrequencyKhz();
@@ -45,10 +57,28 @@ public final class Dx3Catalog {
                         fm.isDirectionalEnabled(), fm.getDirectionDegrees(), pos, position, overhead,
                         player.isUnderWater()) + fm.antennaGainToward(position);
                 signal = MeteorScatter.signal(level, fm, position, frequency, signal, player.isUnderWater());
+                signal = SignalMath.applyFmEnvironment(level, position, signal);
                 if (signal < MIN_SIGNAL_DBUV) {
                     continue;
                 }
-                double snr = SignalMath.calculateSnrDb(signal, noise);
+                double snr = FmSidebandInterference.analogueSnr(level, position, player.isUnderWater(), fm, frequency, 180, signal, noise);
+                if (fm.fmPlus.enabled && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
+                    double digital = FmPlusReception.signal(player, fm);
+                    if (FmPlusReception.canDecode(player, fm, digital, FmPlusReception.snr(player, fm, digital))) {
+                        digitalFrequencies.add(frequency);
+                        if (!fm.getRdsPi().isBlank()) digitalPis.add(fm.getRdsPi().trim().toUpperCase(Locale.ROOT));
+                        for (int i = 0; i < fm.fmPlus.channels(); i++) {
+                            var metadata = fm.fmPlus.services[i];
+                            String name = metadata.getString("name");
+                            if (name.isBlank()) name = (fm.fmPlus.opus ? "eFM+ " : "FM+ ") + (i + 1);
+                            putStrongest(best, "PLUS:" + frequency + ":" + i,
+                                    new Dx3Station(fm.fmPlus.opus ? Dx3Station.Type.EFM_PLUS : Dx3Station.Type.FM_PLUS,
+                                            frequency, Integer.toString(i), "FM+:" + frequency,
+                                            limit(name, 96), limit(name, 96), "PTY: " + programmeType(metadata),
+                                            FmPlusLogos.thumbnail(metadata.getString("logo"))), digital);
+                        }
+                    }
+                }
                 boolean rdsDecoded = canDecodeRds(fm, signal, snr);
                 String pi = rdsDecoded ? fm.getRdsPi().trim().toUpperCase(Locale.ROOT) : "";
                 String ps = rdsDecoded ? fm.getCurrentPsFrame(level.getGameTime()).trim() : "";
@@ -61,20 +91,22 @@ public final class Dx3Catalog {
                 putStrongest(best, pi.isBlank() ? "F:" + frequency : "FPI:" + pi, station, signal);
             }
         }
+        // Replace the analogue programme across its PI network once FM+ is decoded.
+        // Without a decodable digital service, ordinary FM remains the fallback.
+        best.entrySet().removeIf(entry -> entry.getValue().station().type() == Dx3Station.Type.FM
+                && (digitalFrequencies.contains(entry.getValue().station().tuning())
+                    || digitalPis.contains(entry.getValue().station().sid().toUpperCase(Locale.ROOT))));
         for (DabSfnReception.Group group : DabSfnReception.scan(player, overhead, 0)) {
             DabTransmitterBlockEntity dab = group.transmitter();
             double strength = group.signalDbuv();
-            if (strength < dab.getErrorCorrection().getMinimumSignalDbuv()
-                    || group.snrDb() < dab.getErrorCorrection().getThresholdSnrDb() + 1.8) {
-                continue;
-            }
             int channel = DabChannel.nearestIndexForFrequencyKhz(group.frequencyKhz());
             String mux = limit(group.ensemble().name(), 64);
             for (DabServerBlockEntity.DabStationDefinition service : group.ensemble().stations()) {
+                if (service.protection(dab).decodeState(strength, group.snrDb()) == 0) continue;
                 String sid = limit(service.sid(), 16);
                 String label = service.label().isBlank() ? "Station " + sid : service.label();
                 Dx3Station station = new Dx3Station(true, channel, sid, mux, limit(label, 96),
-                        limit(label, 96), "PTY: " + PtyNames.name(service.pty()), motPixels(service.motPng()));
+                        limit(label, 96), "PTY: " + PtyNames.name(service.pty()), DabArtwork.thumbnail(player, "dx3", group.ensemble(), service));
                 putStrongest(best, sid.isBlank() ? "D:" + channel + ":" + mux
                         : "DSID:" + sid.toUpperCase(Locale.ROOT), station, strength);
             }
@@ -88,7 +120,7 @@ public final class Dx3Catalog {
         }
         best.replaceAll((key, candidate) -> {
             Dx3Station station = candidate.station();
-            int[] linkedLogo = station.dab() ? null : dabLogos.get(station.sid().toUpperCase(Locale.ROOT));
+            int[] linkedLogo = station.digital() ? null : dabLogos.get(station.sid().toUpperCase(Locale.ROOT));
             return linkedLogo == null ? candidate : new Candidate(new Dx3Station(false, station.tuning(),
                     station.sid(), station.mux(), station.label(), station.sortName(), station.detail(), linkedLogo), candidate.signal());
         });
@@ -109,6 +141,18 @@ public final class Dx3Catalog {
     }
 
     public static DabPlayback findDabPlayback(Player player) {
+        if (RadioItem.getMode(player) == RadioItem.MODE_FM_PLUS) {
+            var service = FmPlusReception.selected(player, false);
+            if (service != null && service.tx().fmPlus.isDataOnly()) {
+                double signal = service.analogSignal(player);
+                double snr = FmSidebandInterference.analogueSnr(player.level(), player.position(), player.isUnderWater(),
+                        service.tx(), service.tx().getFrequencyKhz(), 180, signal, SignalMath.calculateNoiseFloorDbuv(player.position()));
+                return new DabPlayback(signal > -12 ? service.token() : "", service.source(), signal, snr, true);
+            }
+            service = FmPlusReception.selected(player);
+            return service == null ? new DabPlayback("", "", 0, 0)
+                    : new DabPlayback(service.token(), service.source(), service.signal(), service.snr());
+        }
         String sid = com.radiomod.item.RadioItem.getDabStationSid(player);
         String mux = com.radiomod.item.RadioItem.getDabStationMux(player);
         if (sid.isBlank() || mux.isBlank()) {
@@ -130,15 +174,12 @@ public final class Dx3Catalog {
             }
             double strength = group.signalDbuv();
             double snr = group.snrDb();
-            if (strength < transmitter.getErrorCorrection().getMinimumSignalDbuv()
-                    || snr < transmitter.getErrorCorrection().getThresholdSnrDb() + 1.8) {
-                continue;
-            }
             for (DabServerBlockEntity.DabStationDefinition station : ensemble.stations()) {
                 if (station.sid().equalsIgnoreCase(sid) && !station.streamUrl().isBlank()
+                        && station.protection(transmitter).decodeState(strength, snr) > 0
                         && (best.streamUrl().isBlank() || strength > best.signalDbuv())) {
                     best = new DabPlayback(ServerAudioProxy.buildDabProxyToken(station.streamUrl(),
-                            transmitter.getDabVersion() == DabVersion.DAB_PLUS, station.bitrateKbps()),
+                            station.version(transmitter) == DabVersion.DAB_PLUS, station.audioKbps(transmitter)),
                             station.streamUrl(), strength, snr);
                 }
             }
@@ -148,6 +189,7 @@ public final class Dx3Catalog {
 
     /** Follow a selected PI/SID across FM frequencies and DAB ensembles. */
     public static void autoLink(Player player) {
+        if (RadioItem.getMode(player) == RadioItem.MODE_FM_PLUS) return;
         if (!RadioItem.isDx3Selected(player)) {
             return;
         }
@@ -171,11 +213,12 @@ public final class Dx3Catalog {
                     fm.isDirectionalEnabled(), fm.getDirectionDegrees(), pos, position, overhead,
                     player.isUnderWater()) + fm.antennaGainToward(position);
             strength = MeteorScatter.signal(level, fm, position, fm.getFrequencyKhz(), strength, player.isUnderWater());
+            strength = SignalMath.applyFmEnvironment(level, position, strength);
             if (strength < MIN_SIGNAL_DBUV) {
                 continue;
             }
             FmLink candidate = new FmLink(fm.getFrequencyKhz(), strength,
-                    SignalMath.calculateSnrDb(strength, noise));
+                    FmSidebandInterference.analogueSnr(level, position, player.isUnderWater(), fm, fm.getFrequencyKhz(), 180, strength, noise));
             if (bestFm == null || strength > bestFm.signalDbuv()) {
                 bestFm = candidate;
             }
@@ -190,19 +233,15 @@ public final class Dx3Catalog {
         for (DabSfnReception.Group group : DabSfnReception.scan(player, overhead, 0)) {
             DabTransmitterBlockEntity transmitter = group.transmitter();
             double strength = group.signalDbuv();
-            double threshold = transmitter.getErrorCorrection().getThresholdSnrDb();
-            if (strength < transmitter.getErrorCorrection().getMinimumSignalDbuv()
-                    || group.snrDb() < threshold + 1.8) {
-                continue;
-            }
             int channel = DabChannel.nearestIndexForFrequencyKhz(group.frequencyKhz());
             for (DabServerBlockEntity.DabStationDefinition service : group.ensemble().stations()) {
-                if (!id.equalsIgnoreCase(service.sid()) || service.streamUrl().isBlank()) {
+                if (!id.equalsIgnoreCase(service.sid()) || service.streamUrl().isBlank()
+                        || service.protection(transmitter).decodeState(strength, group.snrDb()) == 0) {
                     continue;
                 }
                 DabLink candidate = new DabLink(channel, group.ensemble().name(), service.sid(),
-                        strength, group.snrDb(), threshold, service.bitrateKbps(),
-                        transmitter.getDabVersion() == DabVersion.DAB_PLUS);
+                        strength, group.snrDb(), service.protection(transmitter).getThresholdSnrDb(), service.audioKbps(transmitter),
+                        service.version(transmitter) == DabVersion.DAB_PLUS);
                 if (bestDab == null || strength > bestDab.signalDbuv()) {
                     bestDab = candidate;
                 }
@@ -259,6 +298,20 @@ public final class Dx3Catalog {
     }
 
     public static PlayerInfo playerInfo(Player player) {
+        if (RadioItem.getMode(player) == RadioItem.MODE_FM_PLUS) {
+            var service = FmPlusReception.selected(player, false);
+            if (service == null) return PlayerInfo.EMPTY;
+            double snr = service.snr();
+            service = FmPlusReception.selected(player);
+            if (service == null) return PlayerInfo.EMPTY.withSnr(snr);
+            var m = service.metadata();
+            String rt = service.radiotext();
+            ProgrammeTags tags = Boolean.parseBoolean(m.getString("rtplus")) ? ProgrammeTags.fromText(rt) : ProgrammeTags.EMPTY;
+            int pty; try { pty = Math.clamp(Integer.parseInt(m.getString("pty")),0,31); } catch (NumberFormatException ignored) { pty=0; }
+            return new PlayerInfo(true,m.getString("name"),"",rt,pty,bars(service.signal()),false,false,
+                    "FM+:"+service.tx().getBlockPos(),service.tx().fmPlus.isDataOnly() ? 0 : service.bitrate(),
+                    service.tx().fmPlus.isDataOnly() ? "FM+ data · FM audio" : service.tx().fmPlus.opus?"eFM+ Opus":"FM+ MP3",false,m.getString("lic"),tags.title(),tags.artist(), null, snr);
+        }
         if (!RadioItem.isDx3Selected(player)) {
             RdsTextDecoding.clearPlayer(player);
             return PlayerInfo.EMPTY;
@@ -276,7 +329,8 @@ public final class Dx3Catalog {
                             fm.isDirectionalEnabled(), fm.getDirectionDegrees(), pos, position, overhead,
                             player.isUnderWater()) + fm.antennaGainToward(position);
                     strength = MeteorScatter.signal(level, fm, position, tuned, strength, player.isUnderWater());
-                    if (strength >= MIN_SIGNAL_DBUV && strength > bestSignal) {
+                    strength = SignalMath.applyFmEnvironment(level, position, strength);
+                    if (strength > bestSignal) {
                         best = fm;
                         bestSignal = strength;
                     }
@@ -286,7 +340,12 @@ public final class Dx3Catalog {
                 RdsTextDecoding.clearPlayer(player);
                 return PlayerInfo.EMPTY;
             }
-            double snr = SignalMath.calculateSnrDb(bestSignal, SignalMath.calculateNoiseFloorDbuv(position));
+            double snr = FmSidebandInterference.analogueSnr(level, position, player.isUnderWater(), best, tuned, 180,
+                    bestSignal, SignalMath.calculateNoiseFloorDbuv(position));
+            if (bestSignal < MIN_SIGNAL_DBUV) {
+                RdsTextDecoding.clearPlayer(player);
+                return PlayerInfo.EMPTY.withSnr(snr);
+            }
             boolean decode = canDecodeRds(best, bestSignal, snr);
             String ps = decode ? best.getCurrentPsFrame(level.getGameTime()).trim() : "";
             String longPs = decode && best.isRdsGroupEnabled(28) ? best.getRdsLongPs().trim() : "";
@@ -306,14 +365,16 @@ public final class Dx3Catalog {
                     ? ProgrammeTags.fromText(rt) : ProgrammeTags.EMPTY;
             return new PlayerInfo(true, ps, longPs, limit(rt, 256), decode ? best.getRdsPty() : 0,
                     bars(bestSignal), ctBroadcast, ctFrame, "F:" + best.getBlockPos().asLong() + ":" + tuned,
-                    0, "", decode, decode ? best.getRdsLic() : "", tags.title(), tags.artist());
+                    0, "", decode, decode ? best.getRdsLic() : "", tags.title(), tags.artist(), null, snr);
         }
         RdsTextDecoding.clearPlayer(player);
         int channel = DabChannel.clampIndex(RadioItem.getDabChannelIndex(player));
         String sid = RadioItem.getDabStationSid(player);
         String mux = RadioItem.getDabStationMux(player);
         DabServerBlockEntity.DabStationDefinition best = null;
+        DabArtwork.Selection artwork = null;
         DabVersion bestVersion = null;
+        double strongestSignal = Double.NEGATIVE_INFINITY, measuredSnr = Double.NaN;
         double bestSignal = Double.NEGATIVE_INFINITY;
         for (DabSfnReception.Group group : DabSfnReception.scan(player, overhead, 0)) {
             DabTransmitterBlockEntity dab = group.transmitter();
@@ -325,51 +386,34 @@ public final class Dx3Catalog {
                 continue;
             }
             double strength = group.signalDbuv();
-            if (strength < dab.getErrorCorrection().getMinimumSignalDbuv()
-                    || group.snrDb() < dab.getErrorCorrection().getThresholdSnrDb() + 1.8
-                    || strength <= bestSignal) {
-                continue;
-            }
+            if (strength <= bestSignal) continue;
             for (DabServerBlockEntity.DabStationDefinition service : ensemble.stations()) {
-                if (service.sid().equalsIgnoreCase(sid)) {
+                if (!service.sid().equalsIgnoreCase(sid)) continue;
+                if (strength > strongestSignal) {
+                    strongestSignal = strength;
+                    measuredSnr = group.snrDb();
+                }
+                if (service.protection(dab).decodeState(strength, group.snrDb()) > 0) {
                     best = service;
-                    bestVersion = dab.getDabVersion();
+                    artwork = new DabArtwork.Selection(group, service, strength, group.snrDb());
+                    bestVersion = service.version(dab);
                     bestSignal = strength;
                 }
             }
         }
         String dls = best == null ? "" : DabDlsResolver.text(best);
         ProgrammeTags tags = best != null && best.dlsPlus() ? ProgrammeTags.fromText(dls) : ProgrammeTags.EMPTY;
-        return best == null ? PlayerInfo.EMPTY : new PlayerInfo(true, limit(best.label(), 96), "",
+        return best == null ? PlayerInfo.EMPTY.withSnr(measuredSnr) : new PlayerInfo(true, limit(best.label(), 96), "",
                 limit(dls, 256), best.pty(), bars(bestSignal), false, false,
-                "D:" + channel + ":" + mux + ":" + sid, best.bitrateKbps(),
+                "D:" + channel + ":" + mux + ":" + sid, best.audioKbps(artwork.group().transmitter()),
                 bestVersion.getLabel() + " / " + bestVersion.getCodecLabel(), false, best.lic(),
-                limit(tags.title(), 128), limit(tags.artist(), 128));
+                limit(tags.title(), 128), limit(tags.artist(), 128), artwork, artwork.snr());
     }
 
     public static int[] playerLogo(Player player) {
-        if (!RadioItem.isDx3Selected(player) || RadioItem.getMode(player) != RadioItem.MODE_DAB) {
-            return null;
-        }
-        Level level = player.level();
-        Vec3 position = player.position();
-        int overhead = SignalMath.countOverheadBlocks(level, position);
-        int channel = DabChannel.clampIndex(RadioItem.getDabChannelIndex(player));
-        String sid = RadioItem.getDabStationSid(player);
-        String mux = RadioItem.getDabStationMux(player);
-        for (DabSfnReception.Group group : DabSfnReception.scan(player, overhead, 0)) {
-            DabTransmitterBlockEntity dab = group.transmitter();
-            if (DabChannel.nearestIndexForFrequencyKhz(group.frequencyKhz()) != channel
-                    || group.signalDbuv() < dab.getErrorCorrection().getMinimumSignalDbuv()
-                    || group.snrDb() < dab.getErrorCorrection().getThresholdSnrDb() + 1.8
-                    || !group.ensemble().name().equals(mux)) {
-                continue;
-            }
-            for (DabServerBlockEntity.DabStationDefinition service : group.ensemble().stations()) {
-                if (service.sid().equalsIgnoreCase(sid)) {
-                    return motPixels(service.motPng(), 64);
-                }
-            }
+        if (RadioItem.getMode(player) == RadioItem.MODE_FM_PLUS) {
+            var service = FmPlusReception.selected(player);
+            return service == null ? null : FmPlusLogos.pixels(service.metadata().getString("logo"));
         }
         return null;
     }
@@ -422,10 +466,6 @@ public final class Dx3Catalog {
         return result.toString();
     }
 
-    private static int[] motPixels(byte[] png) {
-        return motPixels(png, 16);
-    }
-
     public static int[] motPixels(byte[] png, int size) {
         if (png == null || png.length == 0 || png.length > 1_000_000) {
             return null;
@@ -473,13 +513,27 @@ public final class Dx3Catalog {
         }
     }
 
-    public record DabPlayback(String streamUrl, String sourceUrl, double signalDbuv, double snrDb) {
+    public record DabPlayback(String streamUrl, String sourceUrl, double signalDbuv, double snrDb, boolean analogAudio) {
+        public DabPlayback(String streamUrl, String sourceUrl, double signalDbuv, double snrDb) {
+            this(streamUrl, sourceUrl, signalDbuv, snrDb, false);
+        }
     }
 
     public record PlayerInfo(boolean active, String ps, String longPs, String rt, int pty,
                              int bars, boolean ctBroadcast, boolean ctFrame, String source,
                              int bitrateKbps, String codec, boolean rds, String lic,
-                             String title, String artist) {
+                             String title, String artist, DabArtwork.Selection artwork, double snrDb) {
+        PlayerInfo withSnr(double snr) {
+            return new PlayerInfo(active, ps, longPs, rt, pty, bars, ctBroadcast, ctFrame, source,
+                    bitrateKbps, codec, rds, lic, title, artist, artwork, snr);
+        }
+        public PlayerInfo(boolean active, String ps, String longPs, String rt, int pty,
+                int bars, boolean ctBroadcast, boolean ctFrame, String source,
+                int bitrateKbps, String codec, boolean rds, String lic, String title, String artist) {
+            this(active, ps, longPs, rt, pty, bars, ctBroadcast, ctFrame, source,
+                    bitrateKbps, codec, rds, lic, title, artist, null, Double.NaN);
+        }
+
         public PlayerInfo(boolean active, String ps, String longPs, String rt, int pty,
                 int bars, boolean ctBroadcast, boolean ctFrame, String source,
                 int bitrateKbps, String codec, boolean rds, String lic) {

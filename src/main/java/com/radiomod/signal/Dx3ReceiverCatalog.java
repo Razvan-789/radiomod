@@ -25,6 +25,11 @@ public final class Dx3ReceiverCatalog {
     private Dx3ReceiverCatalog() { }
 
     public static List<Dx3Station> scan(Dx3ReceiverBlockEntity receiver) {
+        return scan(receiver, null, "");
+    }
+
+    public static List<Dx3Station> scan(Dx3ReceiverBlockEntity receiver, net.minecraft.world.entity.player.Player viewer,
+                                         String radioType) {
         Level level = receiver.getLevel();
         if (level == null) return List.of();
         Vec3 point = receiver.receptionPoint();
@@ -36,7 +41,7 @@ public final class Dx3ReceiverCatalog {
             if (!(level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm)) continue;
             double signal = fmSignal(receiver, fm, point, overhead) - loss;
             if (signal < MIN_SIGNAL) continue;
-            double snr = SignalMath.calculateSnrDb(signal, noise);
+            double snr = FmSidebandInterference.analogueSnr(level, point, false, fm, fm.getFrequencyKhz(), 180, signal, noise);
             boolean rds = canDecodeRds(fm, signal, snr);
             String pi = rds ? fm.getRdsPi().trim().toUpperCase(Locale.ROOT) : "";
             String ps = rds ? fm.getCurrentPsFrame(level.getGameTime()).trim() : "";
@@ -49,19 +54,18 @@ public final class Dx3ReceiverCatalog {
         }
         for (DabSfnReception.Group group : DabSfnReception.scan(level, point, overhead, 0, false,
                 receiver.getAntennaPos(), receiver.getBlockPos())) {
-            if (receiver instanceof PureBugBlockEntity
-                    && group.transmitter().getDabVersion() != DabVersion.DAB) continue;
             double signal = group.signalDbuv() - loss;
             double snr = SignalMath.calculateDabSnrDb(signal, noise);
-            if (signal < group.transmitter().getErrorCorrection().getMinimumSignalDbuv()
-                    || snr < group.transmitter().getErrorCorrection().getThresholdSnrDb() + 1.8) continue;
             int channel = DabChannel.nearestIndexForFrequencyKhz(group.frequencyKhz());
             for (DabServerBlockEntity.DabStationDefinition service : group.ensemble().stations()) {
+                if (service.protection(group.transmitter()).decodeState(signal, snr) == 0
+                        || receiver instanceof PureBugBlockEntity && service.version(group.transmitter()) != DabVersion.DAB) continue;
                 Dx3Station station = new Dx3Station(true, channel, Dx3Catalog.limit(service.sid(), 16),
                         Dx3Catalog.limit(group.ensemble().name(), 64),
                         Dx3Catalog.limit(service.label().isBlank() ? "Station " + service.sid() : service.label(), 96),
                         Dx3Catalog.limit(service.label().isBlank() ? "Station " + service.sid() : service.label(), 96),
-                        "PTY: " + PtyNames.name(service.pty()), Dx3Catalog.motPixels(service.motPng(), 16));
+                        "PTY: " + PtyNames.name(service.pty()), viewer == null ? null
+                                : DabArtwork.thumbnail(viewer, radioType, group.ensemble(), service));
                 put(best, service.sid().isBlank() ? "D:" + channel + ":" + group.ensemble().name()
                         : "DSID:" + service.sid().toUpperCase(Locale.ROOT), station, signal);
             }
@@ -105,9 +109,12 @@ public final class Dx3ReceiverCatalog {
             // its audio can fade into hiss instead of disappearing at 5 dBµV.
             if (best == null || bestSignal < -12.0) {
                 RdsTextDecoding.clearReceiver(receiver);
-                return Sample.EMPTY;
+                if (best == null) return Sample.EMPTY;
+                double weakSnr = FmSidebandInterference.analogueSnr(level, point, false, best,
+                        receiver.getFrequencyKhz(), 180, bestSignal, noise);
+                return weakSignal(bestSignal, weakSnr);
             }
-            double snr = SignalMath.calculateSnrDb(bestSignal, noise);
+            double snr = FmSidebandInterference.analogueSnr(level, point, false, best, receiver.getFrequencyKhz(), 180, bestSignal, noise);
             boolean rds = canDecodeRds(best, bestSignal, snr);
             String ps = rds ? best.getCurrentPsFrame(level.getGameTime()).trim() : "";
             String longPs = rds && best.isRdsGroupEnabled(28) ? best.getRdsLongPs().trim() : "";
@@ -129,7 +136,7 @@ public final class Dx3ReceiverCatalog {
                     ? ProgrammeTags.fromText(rt) : ProgrammeTags.EMPTY;
             SyncDx3PlayerPayload info = new SyncDx3PlayerPayload(0, true, ps, longPs, rt,
                     rds ? best.getRdsPty() : 0, bars(bestSignal), ct, time, 0, "", rds,
-                    rds ? best.getRdsLic() : "", tags.title(), tags.artist());
+                    rds ? best.getRdsLic() : "", tags.title(), tags.artist(), snr);
             return new Sample(ServerAudioProxy.buildProxyToken(best.getStreamUrl()), best.getStreamUrl(),
                     bestSignal, snr, info, null);
         }
@@ -138,36 +145,48 @@ public final class Dx3ReceiverCatalog {
         DabServerBlockEntity.DabStationDefinition bestService = null;
         double bestSignal = Double.NEGATIVE_INFINITY;
         double bestSnr = 0;
+        double strongestSignal = Double.NEGATIVE_INFINITY, measuredSnr = Double.NaN;
         for (DabSfnReception.Group group : DabSfnReception.scan(level, point, overhead, 0, false,
                 receiver.getAntennaPos(), receiver.getBlockPos())) {
-            if (receiver instanceof PureBugBlockEntity
-                    && group.transmitter().getDabVersion() != DabVersion.DAB) continue;
             if (DabChannel.nearestIndexForFrequencyKhz(group.frequencyKhz()) != receiver.getChannelIndex()
                     || !group.ensemble().name().equals(receiver.getMux())) continue;
             double signal = group.signalDbuv() - loss;
             double snr = SignalMath.calculateDabSnrDb(signal, noise);
-            if (signal < group.transmitter().getErrorCorrection().getMinimumSignalDbuv()
-                    || snr < group.transmitter().getErrorCorrection().getThresholdSnrDb() + 1.8
-                    || signal <= bestSignal) continue;
+            if (signal <= bestSignal) continue;
             for (DabServerBlockEntity.DabStationDefinition service : group.ensemble().stations()) {
-                if (service.sid().equalsIgnoreCase(receiver.getSid())) {
+                if (!service.sid().equalsIgnoreCase(receiver.getSid())
+                        || receiver instanceof PureBugBlockEntity && service.version(group.transmitter()) != DabVersion.DAB) continue;
+                if (signal > strongestSignal) {
+                    strongestSignal = signal;
+                    measuredSnr = snr;
+                }
+                if (service.protection(group.transmitter()).decodeState(signal, snr) > 0) {
                     bestGroup = group; bestService = service; bestSignal = signal; bestSnr = snr;
                 }
             }
         }
-        if (bestService == null) return Sample.EMPTY;
+        if (bestService == null) {
+            if (!Double.isFinite(measuredSnr)) return Sample.EMPTY;
+            return weakSignal(strongestSignal, measuredSnr);
+        }
         String source = bestService.streamUrl();
         String dls = DabDlsResolver.text(bestService);
         ProgrammeTags tags = bestService.dlsPlus() ? ProgrammeTags.fromText(dls) : ProgrammeTags.EMPTY;
         String url = ServerAudioProxy.buildDabProxyToken(source,
-                bestGroup.transmitter().getDabVersion() == DabVersion.DAB_PLUS, bestService.bitrateKbps());
+                bestService.version(bestGroup.transmitter()) == DabVersion.DAB_PLUS, bestService.audioKbps(bestGroup.transmitter()));
         SyncDx3PlayerPayload info = new SyncDx3PlayerPayload(0, true, Dx3Catalog.limit(bestService.label(), 96), "",
                 Dx3Catalog.limit(dls, 256), bestService.pty(), bars(bestSignal), false, "",
-                bestService.bitrateKbps(), bestGroup.transmitter().getDabVersion().getLabel() + " / "
-                        + bestGroup.transmitter().getDabVersion().getCodecLabel(), false, bestService.lic(),
-                Dx3Catalog.limit(tags.title(), 128), Dx3Catalog.limit(tags.artist(), 128));
-        return new Sample(url, source, bestSignal, bestSnr, info,
-                Dx3Catalog.motPixels(bestService.motPng(), 64));
+                bestService.audioKbps(bestGroup.transmitter()), bestService.version(bestGroup.transmitter()).getLabel() + " / "
+                        + bestService.version(bestGroup.transmitter()).getCodecLabel(), false, bestService.lic(),
+                Dx3Catalog.limit(tags.title(), 128), Dx3Catalog.limit(tags.artist(), 128), bestSnr);
+        return new Sample(url, source, bestSignal, bestSnr, info, null,
+                new DabArtwork.Selection(bestGroup, bestService, bestSignal, bestSnr));
+    }
+
+    private static Sample weakSignal(double signal, double snr) {
+        return new Sample("", "", signal, snr,
+                new SyncDx3PlayerPayload(0, false, "", "", "", 0, bars(signal), false,
+                        "", 0, "", false, "", "", "", snr), null);
     }
 
     public static void autoLink(Dx3ReceiverBlockEntity receiver) {
@@ -209,7 +228,7 @@ public final class Dx3ReceiverCatalog {
             if (!group.ensemble().name().equals(station.mux())) continue;
             for (DabServerBlockEntity.DabStationDefinition service : group.ensemble().stations()) {
                 if (service.sid().equalsIgnoreCase(station.sid()))
-                    return service.bitrateKbps() > (group.transmitter().getDabVersion() == DabVersion.DAB_PLUS ? 72 : 128);
+                    return service.audioKbps(group.transmitter()) > (service.version(group.transmitter()) == DabVersion.DAB_PLUS ? 72 : 128);
             }
         }
         return false;
@@ -221,6 +240,7 @@ public final class Dx3ReceiverCatalog {
                 Vec3.atCenterOf(fm.getBlockPos()), receiver, overhead, false)
                 + fm.antennaGainToward(receiver);
         signal = MeteorScatter.signal(fm.getLevel(), fm, receiver, fm.getFrequencyKhz(), signal);
+        signal = SignalMath.applyFmEnvironment(fm.getLevel(), receiver, signal);
         return signal + dx3.antennaGainToward(Vec3.atCenterOf(fm.getBlockPos()));
     }
 
@@ -241,7 +261,10 @@ public final class Dx3ReceiverCatalog {
 
     private record Ranked(Dx3Station station, double signal) { }
     public record Sample(String url, String sourceUrl, double signal, double snr,
-                         SyncDx3PlayerPayload info, int[] logo) {
+                         SyncDx3PlayerPayload info, int[] logo, DabArtwork.Selection artwork) {
+        public Sample(String url, String sourceUrl, double signal, double snr, SyncDx3PlayerPayload info, int[] logo) {
+            this(url, sourceUrl, signal, snr, info, logo, null);
+        }
         public static final Sample EMPTY = new Sample("", "", 0, 0,
                 new SyncDx3PlayerPayload(0, false, "", "", "", 0, 0, false, "", 0, ""), null);
     }

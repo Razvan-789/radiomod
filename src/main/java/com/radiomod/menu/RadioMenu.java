@@ -393,11 +393,9 @@ public class RadioMenu extends AbstractContainerMenu {
         for (DabSfnReception.Group group : DabSfnReception.scan(player, overhead,
                 DabChannel.byIndex(index).frequencyKhz())) {
             if (group.frequencyKhz() != DabChannel.byIndex(index).frequencyKhz()) continue;
-            if (group.transmitter().getErrorCorrection().decodeState(
-                    group.signalDbuv(), group.snrDb(), 0.8) <= 0) continue;
-            if (group.ensemble().stations().isEmpty()) continue;
-            foundMux = true;
             for (var service : group.ensemble().stations()) {
+                if (service.protection(group.transmitter()).decodeState(group.signalDbuv(), group.snrDb()) == 0) continue;
+                foundMux = true;
                 if (updated.size() >= 128) break;
                 SonyRadioItem.Station station = new SonyRadioItem.Station(index,
                         group.ensemble().name(), service.sid(), service.label());
@@ -485,6 +483,7 @@ public class RadioMenu extends AbstractContainerMenu {
                 ) + transmitter.antennaGainToward(radioPosition);
                 candidateSignalDbuv = MeteorScatter.signal(level, transmitter, radioPosition,
                         candidateFrequencyKhz, candidateSignalDbuv, player.isUnderWater());
+                candidateSignalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, candidateSignalDbuv);
                 if (candidateSignalDbuv > -5.0) {
                     occupiedFrequenciesKhz.add(candidateFrequencyKhz);
                 }
@@ -528,6 +527,7 @@ public class RadioMenu extends AbstractContainerMenu {
         double bestFmSignalDbuv = -120.0;
         TransmitterBlockEntity bestFmTransmitter = null;
         double bestDabSignalDbuv = -120.0;
+        double dabSnrDb = -120.0;
         DabErrorCorrection bestDabEc = DabErrorCorrection.EEP_4A;
         int dabChannelIndex = DabChannel.clampIndex(RadioItem.getDabChannelIndex(player));
         DabChannel dabChannel = DabChannel.byIndex(dabChannelIndex);
@@ -549,6 +549,7 @@ public class RadioMenu extends AbstractContainerMenu {
                 ) + transmitter.antennaGainToward(radioPosition);
                 signalDbuv = MeteorScatter.signal(level, transmitter, radioPosition,
                         frequencyKhz, signalDbuv, player.isUnderWater());
+                signalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, signalDbuv);
                 if (signalDbuv > bestFmSignalDbuv) {
                     bestFmSignalDbuv = signalDbuv;
                     bestFmTransmitter = transmitter;
@@ -568,6 +569,7 @@ public class RadioMenu extends AbstractContainerMenu {
                     station.sid().equals(RadioItem.getDabStationSid(player))))) continue;
             if (group.signalDbuv() > bestDabSignalDbuv) {
                 bestDabSignalDbuv = group.signalDbuv();
+                dabSnrDb = group.snrDb();
                 bestDabEc = group.transmitter().getErrorCorrection();
                 var mux = group.transmitter().resolveBroadcastMux();
                 if (mux != null && !mux.stations().isEmpty()) {
@@ -578,6 +580,7 @@ public class RadioMenu extends AbstractContainerMenu {
                                     && candidate.sid().equals(RadioItem.getDabStationSid(player))
                                     : !candidate.streamUrl().isBlank())
                             .findFirst().orElse(mux.stations().getFirst());
+                    bestDabEc = station.protection(group.transmitter());
                     setStringSlots(station.label(), dabLabelLengthSlot, dabLabelSlots, 32);
                     setStringSlots(DabDlsResolver.text(station), dabDlsLengthSlot, dabDlsSlots, 64);
                     setStringSlots(station.lic(), dabLicLengthSlot, dabLicSlots, 16);
@@ -595,10 +598,10 @@ public class RadioMenu extends AbstractContainerMenu {
         }
 
         double noiseFloorDbuv = SignalMath.calculateNoiseFloorDbuv(radioPosition);
-        double fmSnrDb = SignalMath.calculateSnrDb(bestFmSignalDbuv, noiseFloorDbuv);
-        double dabSnrDb = SignalMath.calculateDabSnrDb(bestDabSignalDbuv, noiseFloorDbuv);
+        double fmSnrDb = com.radiomod.signal.FmSidebandInterference.analogueSnr(level, radioPosition, player.isUnderWater(),
+                bestFmTransmitter, frequencyKhz, 180, bestFmSignalDbuv, noiseFloorDbuv);
         double displayFmSignalDbuv = Math.max(bestFmSignalDbuv, MIN_DISPLAY_SIGNAL_DBUV);
-        double displayFmSnrDb = SignalMath.calculateSnrDb(displayFmSignalDbuv, noiseFloorDbuv);
+        double displayFmSnrDb = bestFmTransmitter == null ? SignalMath.calculateSnrDb(displayFmSignalDbuv, noiseFloorDbuv) : fmSnrDb;
 
         signalDbuvTimes10Slot.set((int) Math.round(displayFmSignalDbuv * 10.0));
         snrDbTimes10Slot.set((int) Math.round(displayFmSnrDb * 10.0));
@@ -632,7 +635,7 @@ public class RadioMenu extends AbstractContainerMenu {
         dabSignalDbuvTimes10Slot.set((int) Math.round(bestDabSignalDbuv * 10.0));
         dabSnrDbTimes10Slot.set((int) Math.round(dabSnrDb * 10.0));
         dabFicStateSlot.set(bestDabEc.decodeState(bestDabSignalDbuv, dabSnrDb, 0.0));
-        dabMscStateSlot.set(bestDabEc.decodeState(bestDabSignalDbuv, dabSnrDb, 0.8));
+        dabMscStateSlot.set(bestDabEc.decodeState(bestDabSignalDbuv, dabSnrDb));
         dabFrameSyncStateSlot.set(bestDabEc.decodeState(bestDabSignalDbuv, dabSnrDb, -0.5));
     }
 

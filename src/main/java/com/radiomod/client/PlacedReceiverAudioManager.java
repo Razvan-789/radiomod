@@ -37,12 +37,12 @@ public final class PlacedReceiverAudioManager {
 
     public void update(SyncDx3ReceiverAudioPayload payload) {
         sources.put(payload.pos(), new Source(payload.url(), payload.fallbackUrl(), payload.dab(),
-                payload.fmNoise(), payload.worldPos(), System.currentTimeMillis()));
+                payload.fmNoise(), payload.audioGain(), payload.distortion(), payload.volume(), payload.worldPos(), System.currentTimeMillis()));
     }
 
     public void updatePosition(SyncReceiverPositionPayload payload) {
         sources.computeIfPresent(payload.pos(), (pos, source) -> new Source(source.url(),
-                source.fallbackUrl(), source.dab(), source.fmNoise(), payload.worldPos(), source.updatedAt()));
+                source.fallbackUrl(), source.dab(), source.fmNoise(), source.audioGain(), source.distortion(), source.volume(), payload.worldPos(), source.updatedAt()));
     }
 
     public void tick(Minecraft minecraft) {
@@ -92,7 +92,7 @@ public final class PlacedReceiverAudioManager {
             Vec3 relative = source.worldPos().subtract(listener);
             double distance = relative.length();
             double fade = Math.max(0.0, 1.0 - distance / RANGE);
-            double volume = fade * fade * records;
+            double volume = fade * fade * records * (Math.clamp(source.volume(), 0, 200) / 100.0);
             double yaw = Math.toRadians(minecraft.player.getYRot());
             double pan = distance < 0.001 ? 0.0
                     : Math.max(-1.0, Math.min(1.0,
@@ -109,11 +109,13 @@ public final class PlacedReceiverAudioManager {
             stream.leftGain = volume * (pan > 0 ? 1.0 - pan * 0.7 : 1.0);
             stream.rightGain = volume * (pan < 0 ? 1.0 + pan * 0.7 : 1.0);
             stream.noiseGain = source.fmNoise();
+            stream.audioGain = source.audioGain();
+            stream.distortion = source.distortion();
         }
         sources.entrySet().removeIf(entry -> now - entry.getValue().updatedAt() > STALE_MS);
     }
 
-    private record Source(String url, String fallbackUrl, boolean dab, float fmNoise,
+    private record Source(String url, String fallbackUrl, boolean dab, float fmNoise, float audioGain, float distortion, int volume,
                           Vec3 worldPos, long updatedAt) { }
     private record DecodeGate(String url, long readyAtMs) { }
 
@@ -124,8 +126,9 @@ public final class PlacedReceiverAudioManager {
         private volatile boolean playing = true;
         private volatile double leftGain;
         private volatile double rightGain;
-        private volatile float noiseGain;
+        private volatile float noiseGain, audioGain, distortion;
         private final Object resourcesLock = new Object();
+        private final com.radiomod.signal.FmAudioProfile.Processor processor = new com.radiomod.signal.FmAudioProfile.Processor();
         private AudioInputStream input;
         private SourceDataLine line;
 
@@ -166,13 +169,13 @@ public final class PlacedReceiverAudioManager {
                         if (decoded == null) java.util.Arrays.fill(in, (byte) 0);
                         double left = leftGain, right = rightGain;
                         double hiss = noiseGain * Math.sqrt(Math.max(0, noiseGain));
-                        double music = Math.max(0, Math.min(1, (0.68 - noiseGain) / 0.64));
+                        double music = audioGain;
                         for (int offset = 0; offset < count; offset += 2) {
                             short sample = (short) ((in[offset + 1] << 8) | (in[offset] & 0xFF));
                             noiseState = noiseState * 1103515245 + 12345;
-                            short noise = (short) ((((noiseState >>> 16) & 0xFFFF) - 32768) * 0.07);
+                            short noise = (short) ((((noiseState >>> 16) & 0xFFFF) - 32768) * 0.026);
                             double channelGain = offset % 4 == 0 ? left : right;
-                            int adjusted = (int) Math.round((sample * music
+                            int adjusted = (int) Math.round((processor.process(sample, (offset / 2) % 2, noiseGain > 0, distortion) * music
                                     + noise * hiss) * channelGain);
                             adjusted = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, adjusted));
                             out[offset] = (byte) adjusted;

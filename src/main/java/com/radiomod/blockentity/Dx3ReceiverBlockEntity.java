@@ -24,6 +24,7 @@ public class Dx3ReceiverBlockEntity extends BlockEntity {
     private String linkId = "";
     private int linkMode = RadioItem.DX3_BALANCED;
     private boolean muted;
+    private int volume = 100;
 
     public Dx3ReceiverBlockEntity(BlockPos pos, BlockState state) {
         this(Radio.DX3_RECEIVER_BLOCK_ENTITY.get(), pos, state);
@@ -57,6 +58,16 @@ public class Dx3ReceiverBlockEntity extends BlockEntity {
     public String getPi() { return pi; }
     public String getLinkId() { return linkId; }
     public int getLinkMode() { return linkMode; }
+    public int getVolume() { return volume; }
+
+    public void setVolume(int percent) {
+        int next = Math.clamp(percent, 0, 200);
+        if (volume != next) {
+            volume = next;
+            setChanged();
+        }
+    }
+
     public boolean isMuted() { return muted; }
 
     public void select(boolean dab, int tuning, String sid, String mux) {
@@ -113,6 +124,7 @@ public class Dx3ReceiverBlockEntity extends BlockEntity {
         tag.putString("LinkId", linkId);
         tag.putInt("LinkMode", linkMode);
         tag.putBoolean("Muted", muted);
+        tag.putInt("Volume", volume);
     }
 
     @Override protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
@@ -127,6 +139,7 @@ public class Dx3ReceiverBlockEntity extends BlockEntity {
         linkId = limit(tag.getString("LinkId"), 16);
         linkMode = Math.max(RadioItem.DX3_PREFER_DAB, Math.min(RadioItem.DX3_PREFER_QUALITY, tag.getInt("LinkMode")));
         muted = tag.getBoolean("Muted");
+        volume = tag.contains("Volume") ? Math.clamp(tag.getInt("Volume"), 0, 200) : 100;
     }
 
     private static String limit(String value, int max) { return value == null ? "" : value.substring(0, Math.min(value.length(), max)); }

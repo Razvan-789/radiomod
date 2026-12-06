@@ -13,9 +13,9 @@ public final class Dx3PlaybackState {
     }
 
     public static void update(int channelIndex, String sid, String mux, String streamUrl, String sourceUrl,
-                              int signalTimes10, int snrTimes10) {
+                              int signalTimes10, int snrTimes10, boolean analogAudio) {
         latest = new Snapshot(channelIndex, sid, mux, streamUrl, sourceUrl, signalTimes10 / 10.0,
-                snrTimes10 / 10.0, System.currentTimeMillis());
+                snrTimes10 / 10.0, System.currentTimeMillis(), analogAudio);
     }
 
     @Nullable
@@ -31,6 +31,6 @@ public final class Dx3PlaybackState {
     }
 
     public record Snapshot(int channelIndex, String sid, String mux, String streamUrl, String sourceUrl,
-                           double signalDbuv, double snrDb, long updatedAtMs) {
+                           double signalDbuv, double snrDb, long updatedAtMs, boolean analogAudio) {
     }
 }

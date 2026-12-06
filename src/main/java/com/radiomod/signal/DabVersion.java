@@ -1,8 +1,8 @@
 package com.radiomod.signal;
 
 public enum DabVersion {
-    DAB("DAB", "MP3", "mp3"),
-    DAB_PLUS("DAB+", "MP3 (Opus rate)", "mp3");
+    DAB("DAB", "MP2 rate", "mp3"),
+    DAB_PLUS("DAB+", "Opus rate", "mp3");
 
     private final String label;
     private final String codecLabel;

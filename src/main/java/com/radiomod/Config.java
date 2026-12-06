@@ -25,6 +25,15 @@ public class Config {
 
     static final ModConfigSpec SPEC = BUILDER.build();
 
+    private static final ModConfigSpec.Builder CLIENT = new ModConfigSpec.Builder();
+    public static final ModConfigSpec.EnumValue<Dx3Theme> DX3_THEME = CLIENT.defineEnum("dx3Theme", Dx3Theme.VIOLET);
+    public static final ModConfigSpec.BooleanValue DX3_COMPACT_LIST = CLIENT.define("dx3CompactList", false);
+    public static final ModConfigSpec.IntValue PORTABLE_RADIO_VOLUME = CLIENT.defineInRange("portableRadioVolume", 100, 0, 200);
+    public static final ModConfigSpec.IntValue SPECTRUM_VOLUME = CLIENT.defineInRange("spectrumVolume", 100, 0, 200);
+    public static final ModConfigSpec.IntValue WEB_RADIO_VOLUME = CLIENT.defineInRange("webRadioVolume", 100, 0, 200);
+    public static final ModConfigSpec.ConfigValue<String> MAGIC_DAB_FAVORITES = CLIENT.define("magicDabFavorites", "");
+    static final ModConfigSpec CLIENT_SPEC = CLIENT.build();
+
     private Config() {
     }
 

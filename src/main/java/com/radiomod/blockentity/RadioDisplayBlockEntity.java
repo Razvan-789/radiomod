@@ -3,6 +3,7 @@ package com.radiomod.blockentity;
 import com.radiomod.Radio;
 import com.radiomod.item.RadioItem;
 import com.radiomod.network.SyncDx3PlayerPayload;
+import com.radiomod.signal.DabArtwork;
 import com.radiomod.signal.DrmReception;
 import com.radiomod.signal.Dx3ReceiverCatalog;
 import com.radiomod.signal.PtyNames;
@@ -25,6 +26,7 @@ public class RadioDisplayBlockEntity extends BlockEntity {
     @Nullable private BlockPos radioPos;
     private int options = ALL;
     private int singleMode;
+    private final DabArtwork.DisplayReception motReception = new DabArtwork.DisplayReception();
     private DisplayData data = DisplayData.EMPTY;
 
     public RadioDisplayBlockEntity(BlockPos pos, BlockState state) {
@@ -38,6 +40,7 @@ public class RadioDisplayBlockEntity extends BlockEntity {
 
     public void link(BlockPos pos) {
         if (pos.equals(worldPosition)) return;
+        if (!pos.equals(radioPos)) motReception.clear();
         radioPos = pos.immutable();
         if (level == null || !level.isClientSide()) sync();
         refresh();
@@ -58,6 +61,7 @@ public class RadioDisplayBlockEntity extends BlockEntity {
     private void refresh() {
         if (level == null || level.isClientSide()) return;
         DisplayData next = DisplayData.EMPTY;
+        DabArtwork.Selection artwork = null;
         if (radioPos != null && level.getBlockEntity(radioPos) instanceof TechnisatReceiverBlockEntity technisat
                 && technisat.getRadioMode() == RadioItem.MODE_DRM) {
             DrmReception.Sample sample = DrmReception.sampleReceiver(technisat);
@@ -69,7 +73,10 @@ public class RadioDisplayBlockEntity extends BlockEntity {
                 String name = !info.longPs().isBlank() ? info.longPs() : info.ps();
                 if (name.isBlank()) name = radio.isDab() ? radio.getMux()
                         : String.format(Locale.ROOT, "%.1f MHz", radio.getFrequencyKhz() / 1000.0);
-                int[] logo = compactLogo(sample.logo());
+                artwork = sample.artwork();
+                int[] mot = (options & LOGO) != 0 ? motReception.sample(level, artwork) : null;
+                int[] logo = mot != null ? mot : artwork == null ? compactLogo(sample.logo())
+                        : compactLogo(DabArtwork.publishedLogo(artwork.group().ensemble(), artwork.service(), false));
                 if (logo.length == 0 && !radio.isDab() && !radio.getPi().isBlank()) {
                     for (var station : Dx3ReceiverCatalog.scan(radio)) {
                         if (!station.dab() && radio.getPi().equalsIgnoreCase(station.sid())) {
@@ -87,6 +94,7 @@ public class RadioDisplayBlockEntity extends BlockEntity {
             DrmReception.Sample sample = DrmReception.sample(radio);
             if (sample.decoded()) next = drmData(sample);
         }
+        if (artwork == null || (options & LOGO) == 0) motReception.clear();
         if (!data.same(next)) { data = next; sync(); }
     }
 
@@ -135,7 +143,7 @@ public class RadioDisplayBlockEntity extends BlockEntity {
         int[] logo = tag.getIntArray("Logo");
         data = new DisplayData(tag.getString("Name"), tag.getString("Text"), tag.getString("Title"),
                 tag.getString("Artist"), tag.getString("Pty"), tag.getDouble("Signal"),
-                tag.getInt("Bars"), logo.length == 256 ? logo : new int[0]);
+                tag.getInt("Bars"), logo.length == 256 || logo.length == 4096 ? logo : new int[0]);
     }
 
     @Override public CompoundTag getUpdateTag(HolderLookup.Provider registries) { return saveWithoutMetadata(registries); }

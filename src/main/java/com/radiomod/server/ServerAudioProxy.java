@@ -113,12 +113,27 @@ public final class ServerAudioProxy {
     }
 
     public static String buildOpusEquivalentMp3ProxyToken(String sourceStreamUrl, int opusBitrateKbps) {
-        return buildDabProxyToken(sourceStreamUrl, true, opusBitrateKbps);
+        return buildProxyToken(sourceStreamUrl, "dab/mp3/" + opusEquivalentMp3BitrateKbps(opusBitrateKbps));
     }
 
-    /** DAB+ bitrates describe Opus quality; MP3 needs roughly twice the rate. */
+    /** Map DAB+ audio budgets to the requested MP3 output tiers. */
     public static int dabMp3BitrateKbps(boolean dabPlus, int bitrateKbps) {
-        int target = Math.max(8, Math.min(512, bitrateKbps)) * (dabPlus ? 2 : 1);
+        if (dabPlus) {
+            if (bitrateKbps <= 32) return 64;
+            if (bitrateKbps <= 64) return 96;
+            if (bitrateKbps <= 80) return 128;
+            if (bitrateKbps <= 112) return 192;
+            if (bitrateKbps <= 128) return 256;
+            return 320;
+        }
+        return roundMp3Bitrate(Math.clamp(bitrateKbps, 8, 320));
+    }
+
+    public static int opusEquivalentMp3BitrateKbps(int opusBitrateKbps) {
+        return roundMp3Bitrate(Math.clamp(opusBitrateKbps, 8, 512) * 2);
+    }
+
+    private static int roundMp3Bitrate(int target) {
         for (int valid : MP3_BITRATES_KBPS) {
             if (valid >= target) {
                 return valid;

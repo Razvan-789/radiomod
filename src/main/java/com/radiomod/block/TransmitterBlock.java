@@ -29,12 +29,14 @@ import org.jetbrains.annotations.Nullable;
 
 public class TransmitterBlock extends BaseEntityBlock {
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
+    public static final net.minecraft.world.level.block.state.properties.IntegerProperty UPGRADE =
+            net.minecraft.world.level.block.state.properties.IntegerProperty.create("upgrade", 0, 2);
     public static final MapCodec<TransmitterBlock> CODEC = simpleCodec(TransmitterBlock::new);
     private static final Component TITLE = Component.translatable("container.radio.transmitter");
 
     public TransmitterBlock(Properties properties) {
         super(properties);
-        registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH));
+        registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH).setValue(UPGRADE, 0));
     }
 
     @Override
@@ -44,7 +46,17 @@ public class TransmitterBlock extends BaseEntityBlock {
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<net.minecraft.world.level.block.Block, BlockState> builder) {
-        builder.add(FACING);
+        builder.add(FACING, UPGRADE);
+    }
+
+    @Override
+    protected net.minecraft.world.ItemInteractionResult useItemOn(ItemStack stack, BlockState state,
+            Level level, BlockPos pos, Player player, net.minecraft.world.InteractionHand hand, BlockHitResult hit) {
+        if (stack.getItem() instanceof com.radiomod.item.FmPlusUpgradeItem upgrade) {
+            upgrade.useOn(new net.minecraft.world.item.context.UseOnContext(player, hand, hit));
+            return net.minecraft.world.ItemInteractionResult.sidedSuccess(level.isClientSide());
+        }
+        return super.useItemOn(stack, state, level, pos, player, hand, hit);
     }
 
     @Override

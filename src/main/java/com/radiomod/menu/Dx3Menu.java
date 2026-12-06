@@ -12,6 +12,8 @@ import com.radiomod.network.SelectDx3StationPayload;
 import com.radiomod.network.SyncDx3CatalogPayload;
 import com.radiomod.network.SyncDx3PlayerPayload;
 import com.radiomod.network.SyncDx3LogoPayload;
+import com.radiomod.network.SyncDabArtworkPayload;
+import com.radiomod.signal.DabArtwork;
 import com.radiomod.network.SyncTechnisatStatusPayload;
 import com.radiomod.signal.Dx3Catalog;
 import com.radiomod.signal.DabChannel;
@@ -30,11 +32,15 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 public class Dx3Menu extends AbstractContainerMenu {
     private final Player player;
+    public static final int VOLUME_BUTTON = 1_000;
+    private final DataSlot volume = addDataSlot(DataSlot.standalone());
+    public int getVolume() { return volume.get(); }
     private final BlockPos receiverPos;
     private final boolean technisat;
     private SyncDx3ReceiverStatePayload receiverState;
@@ -48,8 +54,13 @@ public class Dx3Menu extends AbstractContainerMenu {
     private String ctSource = "";
     private boolean ctDecoded;
     private int lastPlayerInfoTick = -1000;
+    public static final int RESET_SPI_CACHE = 70;
+    private static final byte[] UNCHANGED_ARTWORK = {0};
+    private final DabArtwork artworkReception = new DabArtwork();
+    private DabArtwork.Frame dabArtwork = DabArtwork.NO_ARTWORK;
     private int[] playerLogo;
     private String logoSource = "";
+    private int lastLogoCheck = -40;
     private boolean scanningDab;
     private int scanChannelIndex;
     private int scanStationCount;
@@ -92,6 +103,7 @@ public class Dx3Menu extends AbstractContainerMenu {
         super(menuType, containerId);
         this.player = player;
         receiverPos = receiver.getBlockPos();
+        volume.set(receiver.getVolume());
         this.technisat = technisat;
         if (technisat && receiver instanceof TechnisatReceiverBlockEntity radio)
             stations = technisatVisible(radio);
@@ -135,7 +147,7 @@ public class Dx3Menu extends AbstractContainerMenu {
     private List<Dx3Station> technisatVisible(Dx3ReceiverBlockEntity be) {
         if (be instanceof TechnisatReceiverBlockEntity radio) {
             return radio.getRadioMode() == RadioItem.MODE_DAB
-                    ? TechnisatReception.visible(radio, radio.scannedStations())
+                    ? TechnisatReception.visible(radio, radio.scannedStations(), player, artworkRadioType())
                     : radio.getRadioMode() == RadioItem.MODE_DRM
                             ? TechnisatReception.visibleDrm(radio, radio.scannedDrmStations()) : List.of();
         }
@@ -193,6 +205,7 @@ public class Dx3Menu extends AbstractContainerMenu {
     private void broadcastReceiverChanges() {
         Dx3ReceiverBlockEntity be = receiver();
         if (!(player instanceof ServerPlayer serverPlayer) || be == null) return;
+        volume.set(be.getVolume());
         if (technisat && be instanceof TechnisatReceiverBlockEntity radio
                 && (!sentCatalog || player.tickCount - lastScanTick >= 20)) {
             lastScanTick = player.tickCount;
@@ -205,7 +218,7 @@ public class Dx3Menu extends AbstractContainerMenu {
         }
         if (!technisat && player.tickCount - lastScanTick >= 20) {
             lastScanTick = player.tickCount;
-            List<Dx3Station> current = Dx3ReceiverCatalog.scan(be);
+            List<Dx3Station> current = Dx3ReceiverCatalog.scan(be, player, artworkRadioType());
             int hash = catalogHash(current);
             stations = current;
             if (!sentCatalog || hash != lastCatalogHash || player.tickCount - lastSentTick >= 200) {
@@ -220,12 +233,13 @@ public class Dx3Menu extends AbstractContainerMenu {
             if (drm) RdsTextDecoding.clearReceiver(be);
             Dx3ReceiverCatalog.Sample sample = drm ? Dx3ReceiverCatalog.Sample.EMPTY : Dx3ReceiverCatalog.sample(be);
             SyncDx3PlayerPayload info = sample.info();
+            sendArtwork(serverPlayer, sample.artwork());
             SyncDx3PlayerPayload next;
             if (drm && be instanceof TechnisatReceiverBlockEntity radio) {
                 next = drmPlayerInfo(DrmReception.sampleReceiver(radio));
             } else next = new SyncDx3PlayerPayload(containerId, info.active(), info.ps(),
                     info.longPs(), info.rt(), info.pty(), info.signalBars(), info.ct(), info.time(),
-                    info.bitrateKbps(), info.codec(), info.rds(), info.lic(), info.title(), info.artist());
+                    info.bitrateKbps(), info.codec(), info.rds(), info.lic(), info.title(), info.artist(), info.snrDb());
             if (!next.equals(playerInfo)) {
                 playerInfo = next;
                 PacketDistributor.sendToPlayer(serverPlayer, next);
@@ -510,6 +524,7 @@ public class Dx3Menu extends AbstractContainerMenu {
 
     private void sendPlayerInfo(ServerPlayer serverPlayer) {
         if (technisat && RadioItem.getMode(player) == RadioItem.MODE_DRM) {
+            sendArtwork(serverPlayer, null);
             RdsTextDecoding.clearPlayer(player);
             ctSource = "";
             ctDecoded = false;
@@ -526,6 +541,7 @@ public class Dx3Menu extends AbstractContainerMenu {
             return;
         }
         Dx3Catalog.PlayerInfo info = Dx3Catalog.playerInfo(player);
+        sendArtwork(serverPlayer, info.artwork());
         if (!info.source().equals(ctSource) || !info.ctBroadcast()) {
             ctSource = info.source();
             ctDecoded = false;
@@ -538,12 +554,13 @@ public class Dx3Menu extends AbstractContainerMenu {
                 (dayTicks % 1000L) * 60L / 1000L);
         SyncDx3PlayerPayload next = new SyncDx3PlayerPayload(containerId, info.active(), info.ps(),
                 info.longPs(), info.rt(), info.pty(), info.bars(), ctDecoded, ctDecoded ? time : "",
-                info.bitrateKbps(), info.codec(), info.rds(), info.lic(), info.title(), info.artist());
+                info.bitrateKbps(), info.codec(), info.rds(), info.lic(), info.title(), info.artist(), info.snrDb());
         if (!next.equals(playerInfo)) {
             playerInfo = next;
             PacketDistributor.sendToPlayer(serverPlayer, next);
         }
-        if (!info.source().equals(logoSource) || player.tickCount % 40 == 0) {
+        if (!info.source().equals(logoSource) || player.tickCount - lastLogoCheck >= 40) {
+            lastLogoCheck = player.tickCount;
             int[] nextLogo = Dx3Catalog.playerLogo(player);
             if (!info.source().equals(logoSource) || !Arrays.equals(nextLogo, playerLogo)) {
                 logoSource = info.source();
@@ -598,10 +615,10 @@ public class Dx3Menu extends AbstractContainerMenu {
             broadcastReceiverChanges();
             return;
         }
-        if (selected.dab()) {
+        if (selected.digital()) {
             RadioItem.setDx3Selected(player, true);
-            RadioItem.setMode(player, RadioItem.MODE_DAB);
-            RadioItem.setDabChannelIndex(player, selected.tuning());
+            RadioItem.setMode(player, selected.fmPlus() ? RadioItem.MODE_FM_PLUS : RadioItem.MODE_DAB);
+            RadioItem.setDabChannelIndex(player, selected.fmPlus() ? 0 : selected.tuning());
             RadioItem.setDabStation(player, selected.mux(), selected.sid());
             RadioItem.setDx3FmPi(player, "");
             RadioItem.setDx3LinkId(player, technisat ? "" : selected.sid());
@@ -633,9 +650,67 @@ public class Dx3Menu extends AbstractContainerMenu {
         }
     }
 
+    public DabArtwork.Frame getDabArtwork() { return dabArtwork; }
+
+    public void setDabArtwork(DabArtwork.Frame artwork) {
+        if (player.level().isClientSide()) {
+            dabArtwork = new DabArtwork.Frame(
+                    artwork.logo().length == 1 ? dabArtwork.logo() : artwork.logo(),
+                    artwork.mot().length == 1 ? dabArtwork.mot() : artwork.mot(), artwork.progress(), artwork.cachedAtMillis());
+        }
+    }
+
+    private String artworkRadioType() {
+        if (getType() == Radio.PURE_BUG_MENU.get()) return "pure_bug";
+        if (getType() == Radio.PURE_EVOKE_MENU.get()) return "pure_evoke";
+        return technisat ? (isReceiver() ? "technisat_receiver" : "technisat")
+                : (isReceiver() ? "dx3_receiver" : "dx3");
+    }
+
+    private DabArtwork artworkReceiver(ServerPlayer player) {
+        return !technisat && !isReceiver() ? DabArtwork.portableDx3(player) : artworkReception;
+    }
+
+    private void sendArtwork(ServerPlayer serverPlayer, DabArtwork.Selection selection) {
+        boolean portable = !technisat && !isReceiver();
+        DabArtwork.Frame next = portable && selection == null ? DabArtwork.NO_ARTWORK
+                : artworkReceiver(serverPlayer).sample(serverPlayer, artworkRadioType(), selection);
+        if (portable && dabArtwork == DabArtwork.NO_ARTWORK && next.mot().length > 0
+                && next.cachedAtMillis() < 0) {
+            next = DabArtwork.portableDx3(serverPlayer).openingFrame(serverPlayer, selection, next);
+        }
+        if (!next.equals(dabArtwork)) {
+            byte[] logo = next.logo() == dabArtwork.logo() ? UNCHANGED_ARTWORK : next.logo();
+            byte[] slide = next.mot() == dabArtwork.mot() ? UNCHANGED_ARTWORK : next.mot();
+            dabArtwork = next;
+            PacketDistributor.sendToPlayer(serverPlayer,
+                    new SyncDabArtworkPayload(containerId, logo, slide, next.progress(), next.cachedAtMillis()));
+        }
+    }
+
+    private static final int PIN_HUD = 71, UNPIN_HUD = 72;
+
+    public static int pinHudButton(boolean pinned) { return pinned ? PIN_HUD : UNPIN_HUD; }
+
     @Override public boolean clickMenuButton(Player player, int id) {
+        if ((id == PIN_HUD || id == UNPIN_HUD) && !isReceiver() && player instanceof ServerPlayer serverPlayer) {
+            RadioItem.setDx3Pinned(player, id == PIN_HUD);
+            SyncDx3LogoPayload.clearHud(serverPlayer);
+            return true;
+        }
+        if (id == RESET_SPI_CACHE && player instanceof ServerPlayer serverPlayer && stillValid(player)) {
+            artworkReceiver(serverPlayer).resetSpi(serverPlayer, artworkRadioType());
+            sendArtwork(serverPlayer, null);
+            lastScanTick = -20;
+            return true;
+        }
         Dx3ReceiverBlockEntity be = receiver();
-        if (!isReceiver() || be == null || id != 1) return false;
+        if (!isReceiver() || be == null || !stillValid(player)) return false;
+        if (id >= VOLUME_BUTTON && id <= VOLUME_BUTTON + 200) {
+            be.setVolume(id - VOLUME_BUTTON);
+            return true;
+        }
+        if (id != 1) return false;
         if (!player.level().isClientSide()) be.setMuted(!be.isMuted());
         return true;
     }
@@ -643,7 +718,7 @@ public class Dx3Menu extends AbstractContainerMenu {
     private static int catalogHash(List<Dx3Station> entries) {
         int result = 1;
         for (Dx3Station station : entries) {
-            result = 31 * result + Boolean.hashCode(station.dab());
+            result = 31 * result + station.type().ordinal();
             result = 31 * result + station.tuning();
             result = 31 * result + station.sid().hashCode();
             result = 31 * result + station.mux().hashCode();

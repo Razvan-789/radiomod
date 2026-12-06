@@ -14,6 +14,8 @@ import com.radiomod.signal.PropagationEffects;
 import com.radiomod.signal.AdsbServerNetwork;
 import com.radiomod.signal.VorNetwork;
 import com.radiomod.network.SyncWebTabletPayload;
+import com.radiomod.network.SyncMagicDabPayload;
+import com.radiomod.network.SyncMagicDabLogoPayload;
 import com.radiomod.network.WebTabletActionPayload;
 import com.radiomod.signal.WebserverNetwork;
 import com.radiomod.signal.WebserverReception;
@@ -29,6 +31,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
@@ -41,8 +45,31 @@ public class WebTabletMenu extends AbstractContainerMenu {
     @Nullable private final BlockPos localPos;
     private String selectedDimension = "";
     private long selectedPos;
+    private int laptopApp;
     private int lastSentTick = -1000;
     private SyncWebTabletPayload snapshot;
+    private SyncMagicDabPayload magicDabSnapshot;
+    private byte[] lastMot;
+    private boolean watchMot = true;
+    private static final byte[] EMPTY_ART = new byte[0];
+
+    private final Map<String, byte[]> magicDabLogos = new java.util.LinkedHashMap<>();
+    private final java.util.Set<String> sentMagicDabLogos = new java.util.HashSet<>();
+
+    public byte[] magicDabLogo(String id) { return magicDabLogos.get(id); }
+    public void setMagicDabLogo(SyncMagicDabLogoPayload logo) {
+        if (!player.level().isClientSide()) return;
+        magicDabLogos.put(logo.imageId(), logo.png());
+        if (magicDabLogos.size() > 1024) magicDabLogos.remove(magicDabLogos.keySet().iterator().next());
+    }
+
+    public SyncMagicDabPayload magicDabSnapshot() { return magicDabSnapshot; }
+    public void setMagicDabSnapshot(SyncMagicDabPayload next) {
+        if (!player.level().isClientSide()) return;
+        byte[] mot = next.mot();
+        if (mot.length == 1) mot = magicDabSnapshot == null ? EMPTY_ART : magicDabSnapshot.mot();
+        magicDabSnapshot = new SyncMagicDabPayload(containerId, next.view(), mot);
+    }
     private SyncAdsbTabletPayload adsbSnapshot;
     private boolean adsbMode;
     private boolean propagationMode;
@@ -61,9 +88,26 @@ public class WebTabletMenu extends AbstractContainerMenu {
             selectedPos = localPos.asLong();
         }
     }
+    public static void openLaptop(Player player, BlockPos pos) {
+        player.openMenu(new SimpleMenuProvider((id, inventory, owner) -> new WebTabletMenu(id, inventory, pos),
+                Component.translatable("container.radio.laptop")), buffer -> buffer.writeBlockPos(pos));
+    }
+
+    public boolean laptopMode() {
+        return localPos != null && player.level().getBlockState(localPos).is(Radio.LAPTOP_BLOCK.get());
+    }
+
     public boolean localConfig() { return localPos != null; }
     public SyncWebTabletPayload snapshot() { return snapshot; }
-    public void setSnapshot(SyncWebTabletPayload value) { if (player.level().isClientSide()) snapshot = value; }
+    public void setSnapshot(SyncWebTabletPayload value) {
+        if (!player.level().isClientSide()) return;
+        if (!value.magicDab() || snapshot == null || snapshot.selectedPos() != value.selectedPos()
+                || !snapshot.selectedDimension().equals(value.selectedDimension())) {
+            magicDabSnapshot = null;
+            magicDabLogos.clear();
+        }
+        snapshot = value;
+    }
     public SyncAdsbTabletPayload adsbSnapshot() { return adsbSnapshot; }
     public void setAdsbSnapshot(SyncAdsbTabletPayload value) {
         if (player.level().isClientSide()) adsbSnapshot = value;
@@ -99,7 +143,8 @@ public class WebTabletMenu extends AbstractContainerMenu {
                 for (BlockPos pos : WebserverNetwork.get(level)) {
                     if (level.getBlockEntity(pos) instanceof WebserverBlockEntity listed)
                         entries.add(new SyncWebTabletPayload.Entry(level.dimension().location().toString(),
-                                pos.asLong(), listed.location()));
+                                pos.asLong(), listed.location(), listed.magicDab(),
+                                listed.magicDab() ? listed.backgroundUrl() : ""));
                 }
             }
             entries.sort(Comparator.comparing(SyncWebTabletPayload.Entry::location, String.CASE_INSENSITIVE_ORDER)
@@ -107,14 +152,18 @@ public class WebTabletMenu extends AbstractContainerMenu {
                     .thenComparingLong(SyncWebTabletPayload.Entry::pos));
             if (entries.size() > 1024) entries = entries.subList(0, 1024);
         }
-        WebserverReception.Sample sample = webserver == null ? WebserverReception.Sample.EMPTY : webserver.sample();
-        int[] history = webserver == null ? new int[60] : webserver.history();
+        boolean laptop = webserver != null && webserver.laptop();
+        boolean magic = webserver != null && (webserver.magicDab() || laptop && laptopApp == 2);
+        if (laptop && laptopApp == 1) webserver.sampleLaptopFm();
+        WebserverReception.Sample sample = webserver == null || magic || laptop && laptopApp != 1
+                ? WebserverReception.Sample.EMPTY : webserver.sample();
+        int[] history = webserver == null || magic ? new int[60] : webserver.history();
         if (webserver == null) java.util.Arrays.fill(history, -1000);
         snapshot = new SyncWebTabletPayload(containerId, localConfig(), List.copyOf(entries),
                 webserver == null ? "" : selectedDimension, webserver == null ? 0 : selectedPos,
                 webserver != null, webserver == null ? "" : webserver.location(),
                 webserver == null ? "" : webserver.backgroundUrl(),
-                webserver == null ? 0x8BD15B : webserver.themeColor(),
+                webserver == null ? 0x8BD15B : webserver.themeColor(magic),
                 webserver != null && webserver.hasAntennaConnected(),
                 webserver != null && webserver.drm(), webserver == null ? 101700 : webserver.frequencyKhz(),
                 sample.signal(), (int) Math.round(sample.signalDbuv() * 10),
@@ -122,10 +171,46 @@ public class WebTabletMenu extends AbstractContainerMenu {
                 sample.ps(), sample.pi(), sample.country(), sample.rt(), sample.identified(),
                 sample.stationName(), sample.txX(), sample.txY(), sample.txZ(), sample.powerW(),
                 sample.azimuthDegrees(), sample.distanceMeters(), sample.logo(), history,
-                sample.streamUrl(), sample.sourceUrl(), sample.afFrequenciesKhz());
+                sample.streamUrl(), sample.sourceUrl(), sample.afFrequenciesKhz(), webserver == null || magic ? 0
+                        : (int) Math.round(com.radiomod.signal.ReceptionEnvironment.sample(webserver.getLevel(),
+                                net.minecraft.world.phys.Vec3.atCenterOf(webserver.getBlockPos())).multipath() * 10), magic);
         PacketDistributor.sendToPlayer(serverPlayer, snapshot);
+        if (magic) {
+            if (laptop) webserver.touchLaptopDab();
+            int viewers = (int) serverPlayer.getServer().getPlayerList().getPlayers().stream()
+                    .filter(viewer -> viewer.containerMenu instanceof WebTabletMenu menu
+                            && menu.selectedPos == selectedPos && menu.selectedDimension.equals(selectedDimension)
+                            && (!laptop || menu.laptopApp == 2)
+                            && !menu.adsbMode && !menu.propagationMode).count();
+            var receiver = webserver.dabReception();
+            var view = receiver.view(webserver, serverPlayer.connection.latency(), viewers);
+            byte[] mot = receiver.mot(webserver);
+            PacketDistributor.sendToPlayer(serverPlayer, new SyncMagicDabPayload(containerId, view,
+                    !watchMot ? EMPTY_ART : mot == lastMot ? new byte[]{0} : mot == null ? EMPTY_ART : mot));
+            lastMot = watchMot ? mot : null;
+            var logoIds = new java.util.LinkedHashSet<String>();
+            view.services().stream()
+                    .filter(service -> service.channel() == view.channel() && service.sid().equalsIgnoreCase(view.sid()))
+                    .forEach(service -> logoIds.add(service.logo()));
+            view.services().forEach(service -> logoIds.add(service.logo()));
+            sentMagicDabLogos.retainAll(logoIds);
+            int sent = 0;
+            for (String id : logoIds) {
+                if (id.isBlank() || sentMagicDabLogos.contains(id)) continue;
+                byte[] png = receiver.logoPng(id);
+                if (png == null || png.length > 70_000) continue;
+                PacketDistributor.sendToPlayer(serverPlayer, new SyncMagicDabLogoPayload(containerId, id, png));
+                sentMagicDabLogos.add(id);
+                if (++sent == 3) break;
+            }
+        } else {
+            lastMot = null;
+            sentMagicDabLogos.clear();
+        }
     }
     @Nullable private WebserverBlockEntity selected() {
+        if (localPos != null)
+            return player.level().getBlockEntity(localPos) instanceof WebserverBlockEntity webserver ? webserver : null;
         if (selectedDimension.isBlank() || !(player instanceof ServerPlayer serverPlayer)) return null;
         try {
             ResourceKey<net.minecraft.world.level.Level> key = ResourceKey.create(Registries.DIMENSION,
@@ -252,13 +337,43 @@ public class WebTabletMenu extends AbstractContainerMenu {
         if ("select".equals(request.action())) {
             if (localPos != null) return;
             selectedDimension = request.dimension(); selectedPos = request.position();
+            lastMot = null;
+            sentMagicDabLogos.clear();
+            watchMot = true;
             if (selected() == null) { selectedDimension = ""; selectedPos = 0; }
         } else if ("back".equals(request.action())) {
             if (localPos == null) { selectedDimension = ""; selectedPos = 0; }
         } else {
             WebserverBlockEntity webserver = selected();
             if (webserver == null) return;
+            boolean dabApp = webserver.magicDab() || webserver.laptop() && laptopApp == 2;
             switch (request.action()) {
+                case "laptop_app" -> {
+                    if (!webserver.laptop() || localPos == null) return;
+                    if (request.number() == 3) {
+                        sender.openMenu(new SimpleMenuProvider((id, inventory, owner) ->
+                                new SpectrumAnalyserMenu(id, inventory, localPos),
+                                Component.translatable("container.radio.laptop")),
+                                buffer -> { buffer.writeBoolean(true); buffer.writeBlockPos(localPos); });
+                        return;
+                    }
+                    laptopApp = Math.clamp(request.number(), 0, 2);
+                    watchMot = true;
+                    lastMot = null;
+                }
+                case "dab_favourite" -> {
+                    if (webserver.laptop() && dabApp) webserver.toggleFavourite(request.value());
+                }
+                case "dab_channel" -> {
+                    if (dabApp) webserver.tuneDab(request.number(), "");
+                }
+                case "dab_service" -> {
+                    if (dabApp) webserver.dabReception().select(webserver, request.number(), request.value());
+                }
+                case "dab_scan" -> {
+                    if (dabApp) webserver.dabReception().rescan(webserver);
+                }
+                case "dab_art" -> watchMot = request.number() != 0;
                 case "mode" -> webserver.setMode(request.number() != 0);
                 case "tune" -> webserver.setFrequencyKhz(request.number());
                 case "step" -> webserver.setFrequencyKhz(webserver.frequencyKhz()

@@ -10,6 +10,8 @@ import com.radiomod.block.DrmRadioBlock;
 import com.radiomod.block.DirectionalAntennaBlock;
 import com.radiomod.block.YagiAntennaBlock;
 import com.radiomod.block.WebserverBlock;
+import com.radiomod.network.SyncMagicDabPayload;
+import com.radiomod.network.SyncMagicDabLogoPayload;
 import com.radiomod.block.AdsbReceiverBlock;
 import com.radiomod.block.AdsbServerBlock;
 import com.radiomod.block.VorTransmitterBlock;
@@ -20,6 +22,7 @@ import com.radiomod.block.TransmitterBlock;
 import com.radiomod.block.Dx3ReceiverBlock;
 import com.radiomod.block.TechnisatReceiverBlock;
 import com.radiomod.block.PureBugBlock;
+import com.radiomod.block.PureEvokeBlock;
 import com.radiomod.blockentity.AntennaBlockEntity;
 import com.radiomod.blockentity.LoopAntennaBlockEntity;
 import com.radiomod.blockentity.DrmTransmitterBlockEntity;
@@ -37,6 +40,7 @@ import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.blockentity.Dx3ReceiverBlockEntity;
 import com.radiomod.blockentity.TechnisatReceiverBlockEntity;
 import com.radiomod.blockentity.PureBugBlockEntity;
+import com.radiomod.blockentity.PureEvokeBlockEntity;
 import com.radiomod.menu.DabServerMenu;
 import com.radiomod.menu.DrmTransmitterMenu;
 import com.radiomod.menu.DrmRadioMenu;
@@ -102,6 +106,7 @@ import com.radiomod.network.SyncDx3CatalogPayload;
 import com.radiomod.network.SyncSonyScanPayload;
 import com.radiomod.network.SyncDx3PlayerPayload;
 import com.radiomod.network.SyncDx3LogoPayload;
+import com.radiomod.network.SyncDabArtworkPayload;
 import com.radiomod.network.SelectDx3StationPayload;
 import com.radiomod.network.RequestDx3CatalogPayload;
 import com.radiomod.network.SyncDx3PlaybackPayload;
@@ -125,11 +130,13 @@ import com.radiomod.signal.Dx3PlaybackState;
 import com.radiomod.signal.Dx3PlayerState;
 import com.radiomod.signal.FmReceptionState;
 import com.radiomod.signal.DabChannel;
+import com.radiomod.signal.DabArtwork;
 import com.radiomod.signal.DabVersion;
 import com.radiomod.signal.RdsFrameData;
 import com.radiomod.signal.RdsTextDecoding;
 import com.radiomod.signal.SignalMath;
 import com.radiomod.signal.SignalNetwork;
+import com.radiomod.server.TransmitterChunkLoading;
 import com.radiomod.signal.MeteorScatter;
 import com.radiomod.signal.Dx3ReceiverNetwork;
 import com.radiomod.signal.Dx3ReceiverCatalog;
@@ -253,6 +260,10 @@ public class Radio {
             () -> new PureBugBlock(BlockBehaviour.Properties.of().strength(2.5F).noOcclusion()));
     public static final DeferredItem<BlockItem> PURE_BUG_BLOCK_ITEM =
             ITEMS.registerSimpleBlockItem("pure_bug", PURE_BUG_BLOCK);
+    public static final DeferredBlock<Block> PURE_EVOKE_BLOCK = BLOCKS.register("pure_evoke",
+            () -> new PureEvokeBlock(BlockBehaviour.Properties.of().strength(2.5F).noOcclusion()));
+    public static final DeferredItem<BlockItem> PURE_EVOKE_BLOCK_ITEM =
+            ITEMS.registerSimpleBlockItem("pure_evoke", PURE_EVOKE_BLOCK);
     public static final DeferredBlock<Block> RECORDER_BLOCK = BLOCKS.register("recorder",
             () -> new RecorderBlock(BlockBehaviour.Properties.of().strength(2.5F)));
     public static final DeferredItem<BlockItem> RECORDER_BLOCK_ITEM = ITEMS.registerSimpleBlockItem("recorder", RECORDER_BLOCK);
@@ -279,6 +290,14 @@ public class Radio {
     public static final DeferredItem<BlockItem> YAGI_5_ITEM = ITEMS.registerSimpleBlockItem("yagi_5", YAGI_5_BLOCK);
     public static final DeferredItem<BlockItem> YAGI_7_ITEM = ITEMS.registerSimpleBlockItem("yagi_7", YAGI_7_BLOCK);
     public static final DeferredItem<BlockItem> YAGI_11_ITEM = ITEMS.registerSimpleBlockItem("yagi_11", YAGI_11_BLOCK);
+    public static final DeferredBlock<Block> MAGIC_DAB_WEBSERVER_BLOCK = BLOCKS.register("magic_dab_webserver",
+            () -> new WebserverBlock(BlockBehaviour.Properties.of().strength(3.0F).requiresCorrectToolForDrops()));
+    public static final DeferredItem<BlockItem> MAGIC_DAB_WEBSERVER_ITEM =
+            ITEMS.registerSimpleBlockItem("magic_dab_webserver", MAGIC_DAB_WEBSERVER_BLOCK);
+    public static final DeferredBlock<Block> LAPTOP_BLOCK = BLOCKS.register("laptop",
+            () -> new com.radiomod.block.LaptopBlock(BlockBehaviour.Properties.of().strength(2.0F).noOcclusion()));
+    public static final DeferredItem<BlockItem> LAPTOP_ITEM = ITEMS.registerSimpleBlockItem("laptop", LAPTOP_BLOCK,
+            new Item.Properties().stacksTo(1));
     public static final DeferredBlock<Block> WEBSERVER_BLOCK = BLOCKS.register("webserver",
             () -> new WebserverBlock(BlockBehaviour.Properties.of().strength(3.0F).requiresCorrectToolForDrops()));
     public static final DeferredItem<BlockItem> WEBSERVER_BLOCK_ITEM = ITEMS.registerSimpleBlockItem("webserver", WEBSERVER_BLOCK);
@@ -296,10 +315,14 @@ public class Radio {
     public static final DeferredItem<BlockItem> DME_MODULE_BLOCK_ITEM = ITEMS.registerSimpleBlockItem("dme_module", DME_MODULE_BLOCK);
 
     public static final DeferredItem<Item> RADIO_ITEM = ITEMS.register("radio", () -> new RadioItem(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> FM_PLUS_UPGRADE = ITEMS.register("fm_plus_upgrade", () -> new com.radiomod.item.FmPlusUpgradeItem(new Item.Properties(), false));
+    public static final DeferredItem<Item> EFM_PLUS_UPGRADE = ITEMS.register("efm_plus_upgrade", () -> new com.radiomod.item.FmPlusUpgradeItem(new Item.Properties(), true));
     public static final DeferredItem<Item> DIGITAL_RADIO_ITEM = ITEMS.register("digital_radio", () -> new DigitalRadioItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> BLACK_DIGITAL_RADIO_ITEM = ITEMS.register("black_digital_radio", () -> new DigitalRadioItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> SONY_RADIO_ITEM = ITEMS.register("sony_xdr_s41d", () -> new SonyRadioItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> BLACK_SONY_RADIO_ITEM = ITEMS.register("black_sony_xdr_s41d", () -> new SonyRadioItem(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> DIGITRADIO_210_ITEM = ITEMS.register("digitradio_210",
+            () -> new SonyRadioItem(new Item.Properties().stacksTo(1), true));
     public static final DeferredItem<Item> DX3_RADIO_ITEM = ITEMS.register("dx3_radio", () -> new Dx3RadioItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> TECHNISAT_RADIO_ITEM = ITEMS.register("technisat_radio",
             () -> new TechnisatRadioItem(new Item.Properties().stacksTo(1)));
@@ -337,6 +360,9 @@ public class Radio {
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<PureBugBlockEntity>> PURE_BUG_BLOCK_ENTITY =
             BLOCK_ENTITY_TYPES.register("pure_bug", () -> BlockEntityType.Builder.of(
                     PureBugBlockEntity::new, PURE_BUG_BLOCK.get()).build(null));
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<PureEvokeBlockEntity>> PURE_EVOKE_BLOCK_ENTITY =
+            BLOCK_ENTITY_TYPES.register("pure_evoke", () -> BlockEntityType.Builder.of(
+                    PureEvokeBlockEntity::new, PURE_EVOKE_BLOCK.get()).build(null));
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AntennaBlockEntity>> ANTENNA_BLOCK_ENTITY =
             BLOCK_ENTITY_TYPES.register("antenna", () -> BlockEntityType.Builder.of(AntennaBlockEntity::new, ANTENNA_BLOCK.get()).build(null));
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<LoopAntennaBlockEntity>> LOOP_ANTENNA_BLOCK_ENTITY =
@@ -350,7 +376,7 @@ public class Radio {
                     YAGI_7_BLOCK.get(), YAGI_11_BLOCK.get()).build(null));
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<WebserverBlockEntity>> WEBSERVER_BLOCK_ENTITY =
             BLOCK_ENTITY_TYPES.register("webserver", () -> BlockEntityType.Builder.of(
-                    WebserverBlockEntity::new, WEBSERVER_BLOCK.get()).build(null));
+                    WebserverBlockEntity::new, WEBSERVER_BLOCK.get(), MAGIC_DAB_WEBSERVER_BLOCK.get(), LAPTOP_BLOCK.get()).build(null));
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<AdsbReceiverBlockEntity>> ADSB_RECEIVER_BLOCK_ENTITY =
             BLOCK_ENTITY_TYPES.register("adsb_receiver", () -> BlockEntityType.Builder.of(
                     AdsbReceiverBlockEntity::new, ADSB_RECEIVER_BLOCK.get()).build(null));
@@ -368,6 +394,14 @@ public class Radio {
     public static final DeferredHolder<MenuType<?>, MenuType<RadioMenu>> SONY_RADIO_MENU =
             MENUS.register("sony_radio", () -> IMenuTypeExtension.create((id, inventory, buffer) ->
                     createSonyMenu(id, inventory)));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<RadioMenu>> DIGITRADIO_210_MENU =
+            MENUS.register("digitradio_210", () -> IMenuTypeExtension.create((id, inventory, buffer) ->
+                    createDigitRadioMenu(id, inventory)));
+
+    private static RadioMenu createDigitRadioMenu(int id, Inventory inventory) {
+        return new RadioMenu(DIGITRADIO_210_MENU.get(), id, inventory, inventory.player, null);
+    }
 
     private static RadioMenu createSonyMenu(int id, Inventory inventory) {
         return new RadioMenu(SONY_RADIO_MENU.get(), id, inventory, inventory.player, null);
@@ -390,13 +424,21 @@ public class Radio {
             MENUS.register("pure_bug", () -> IMenuTypeExtension.create((id, inventory, buffer) ->
                     createPureBugMenu(id, inventory, buffer.readBlockPos())));
 
+    public static final DeferredHolder<MenuType<?>, MenuType<Dx3Menu>> PURE_EVOKE_MENU =
+            MENUS.register("pure_evoke", () -> IMenuTypeExtension.create((id, inventory, buffer) ->
+                    createPureEvokeMenu(id, inventory, buffer.readBlockPos())));
+
+    private static Dx3Menu createPureEvokeMenu(int id, Inventory inventory, BlockPos pos) {
+        return new Dx3Menu(id, inventory, pos, true, PURE_EVOKE_MENU.get());
+    }
+
     private static Dx3Menu createPureBugMenu(int id, Inventory inventory, BlockPos pos) {
         return new Dx3Menu(id, inventory, pos, true, PURE_BUG_MENU.get());
     }
     public static final DeferredHolder<MenuType<?>, MenuType<SignalMeterMenu>> SIGNAL_METER_MENU =
             MENUS.register("signal_meter", () -> IMenuTypeExtension.create((containerId, inventory, byteBuf) -> new SignalMeterMenu(containerId, inventory)));
     public static final DeferredHolder<MenuType<?>, MenuType<SpectrumAnalyserMenu>> SPECTRUM_ANALYSER_MENU =
-            MENUS.register("spectrum_analyser", () -> IMenuTypeExtension.create((id, inventory, buffer) -> new SpectrumAnalyserMenu(id, inventory)));
+            MENUS.register("spectrum_analyser", () -> IMenuTypeExtension.create((id, inventory, buffer) -> new SpectrumAnalyserMenu(id, inventory, buffer.readBoolean() ? buffer.readBlockPos() : null)));
     public static final DeferredHolder<MenuType<?>, MenuType<RegistryMenu>> REGISTRY_MENU =
             MENUS.register("registry", () -> IMenuTypeExtension.create((containerId, inventory, byteBuf) -> new RegistryMenu(containerId, inventory)));
     public static final DeferredHolder<MenuType<?>, MenuType<WebTabletMenu>> WEB_TABLET_MENU =
@@ -444,10 +486,13 @@ public class Radio {
             .icon(() -> RADIO_ITEM.get().getDefaultInstance())
             .displayItems((parameters, output) -> {
                 output.accept(RADIO_ITEM.get());
+                output.accept(FM_PLUS_UPGRADE.get());
+                output.accept(EFM_PLUS_UPGRADE.get());
                 output.accept(DIGITAL_RADIO_ITEM.get());
                 output.accept(BLACK_DIGITAL_RADIO_ITEM.get());
                 output.accept(SONY_RADIO_ITEM.get());
                 output.accept(BLACK_SONY_RADIO_ITEM.get());
+                output.accept(DIGITRADIO_210_ITEM.get());
                 output.accept(DX3_RADIO_ITEM.get());
                 output.accept(TECHNISAT_RADIO_ITEM.get());
                 output.accept(PORTABLE_DRM_RADIO_ITEM.get());
@@ -468,6 +513,7 @@ public class Radio {
                 output.accept(RADIO_DISPLAY_BLOCK_ITEM.get());
                 output.accept(TECHNISAT_RECEIVER_BLOCK_ITEM.get());
                 output.accept(PURE_BUG_BLOCK_ITEM.get());
+                output.accept(PURE_EVOKE_BLOCK_ITEM.get());
                 output.accept(ANTENNA_BLOCK_ITEM.get());
                 output.accept(LOOP_ANTENNA_BLOCK_ITEM.get());
                 output.accept(DIRECTIONAL_ANTENNA_BLOCK_ITEM.get());
@@ -476,6 +522,8 @@ public class Radio {
                 output.accept(YAGI_7_ITEM.get());
                 output.accept(YAGI_11_ITEM.get());
                 output.accept(WEBSERVER_BLOCK_ITEM.get());
+                output.accept(MAGIC_DAB_WEBSERVER_ITEM.get());
+                output.accept(LAPTOP_ITEM.get());
                 output.accept(ADSB_RECEIVER_BLOCK_ITEM.get());
                 output.accept(ADSB_SERVER_BLOCK_ITEM.get());
                 output.accept(VOR_TRANSMITTER_BLOCK_ITEM.get());
@@ -491,6 +539,7 @@ public class Radio {
         ITEMS.register(modEventBus);
         BLOCK_ENTITY_TYPES.register(modEventBus);
         MENUS.register(modEventBus);
+        modEventBus.addListener(TransmitterChunkLoading::registerTickets);
         // Register the Deferred Register to the mod event bus so tabs get registered
         CREATIVE_MODE_TABS.register(modEventBus);
 
@@ -504,16 +553,18 @@ public class Radio {
         NeoForge.EVENT_BUS.addListener(com.radiomod.signal.AdsbReception::onChunkUnload);
         NeoForge.EVENT_BUS.addListener(TransmitterPresets::onPlayerClone);
         NeoForge.EVENT_BUS.addListener(StreamHistory::onPlayerClone);
+        NeoForge.EVENT_BUS.addListener(DabArtwork::onPlayerClone);
 
         // Register the item to a creative tab
         modEventBus.addListener(this::addCreative);
         modEventBus.addListener(this::registerPayloadHandlers);
 
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+        modContainer.registerConfig(ModConfig.Type.CLIENT, Config.CLIENT_SPEC);
     }
 
     private void registerPayloadHandlers(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("1");
+        PayloadRegistrar registrar = event.registrar("5");
         registrar.playToClient(SyncLinkLinesPayload.TYPE, SyncLinkLinesPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.radiomod.client.LinkLineRenderer.receive(payload)));
@@ -571,6 +622,16 @@ public class Radio {
                     if (context.player() instanceof ServerPlayer player
                             && player.containerMenu instanceof WebTabletMenu menu
                             && menu.containerId == payload.containerId()) menu.action(player, payload);
+                }));
+        registrar.playToClient(SyncMagicDabLogoPayload.TYPE, SyncMagicDabLogoPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player().containerMenu instanceof WebTabletMenu menu
+                            && menu.containerId == payload.containerId()) menu.setMagicDabLogo(payload);
+                }));
+        registrar.playToClient(SyncMagicDabPayload.TYPE, SyncMagicDabPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player().containerMenu instanceof WebTabletMenu menu
+                            && menu.containerId == payload.containerId()) menu.setMagicDabSnapshot(payload);
                 }));
         registrar.playToClient(SyncWebTabletPayload.TYPE, SyncWebTabletPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> {
@@ -638,7 +699,7 @@ public class Radio {
                 SetDabServerConfigPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> {
                     if (context.player().containerMenu instanceof DabServerMenu menu
-                            && context.player().containerMenu.containerId == payload.containerId()) {
+                            && menu.containerId == payload.containerId() && menu.stillValid(context.player())) {
                         menu.applyAction(payload.action(), payload.value());
                     }
                 })
@@ -782,12 +843,19 @@ public class Radio {
                 })
         );
         registrar.playToClient(
+                SyncDabArtworkPayload.TYPE, SyncDabArtworkPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player().containerMenu instanceof Dx3Menu menu
+                            && menu.containerId == payload.containerId()) menu.setDabArtwork(payload.frame());
+                })
+        );
+        registrar.playToClient(
                 SyncDx3LogoPayload.TYPE,
                 SyncDx3LogoPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> {
-                    if (!(context.player().containerMenu instanceof Dx3Menu menu) || !menu.isReceiver())
-                        Dx3PlayerState.updateLogo(payload.pixels());
-                    if (context.player().containerMenu instanceof Dx3Menu menu
+                    if (payload.containerId() == 0) {
+                        Dx3PlayerState.updateArtwork(payload.pixels(), payload.mot());
+                    } else if (context.player().containerMenu instanceof Dx3Menu menu
                             && menu.containerId == payload.containerId()) {
                         menu.setPlayerLogo(payload.pixels());
                     }
@@ -798,7 +866,7 @@ public class Radio {
                 SyncDx3PlaybackPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> Dx3PlaybackState.update(
                         payload.channelIndex(), payload.sid(), payload.mux(), payload.streamUrl(), payload.sourceUrl(),
-                        payload.signalTimes10(), payload.snrTimes10()))
+                        payload.signalTimes10(), payload.snrTimes10(), payload.analogAudio()))
         );
         registrar.playToClient(
                 SyncDx3TuningPayload.TYPE,
@@ -866,12 +934,15 @@ public class Radio {
             event.accept(DAB_SERVER_BLOCK_ITEM);
             event.accept(DX3_RECEIVER_BLOCK_ITEM);
             event.accept(PURE_BUG_BLOCK_ITEM);
+            event.accept(PURE_EVOKE_BLOCK_ITEM);
             event.accept(ANTENNA_BLOCK_ITEM);
             event.accept(YAGI_3_ITEM);
             event.accept(YAGI_5_ITEM);
             event.accept(YAGI_7_ITEM);
             event.accept(YAGI_11_ITEM);
             event.accept(WEBSERVER_BLOCK_ITEM);
+            event.accept(MAGIC_DAB_WEBSERVER_ITEM);
+            event.accept(LAPTOP_ITEM);
             event.accept(ADSB_RECEIVER_BLOCK_ITEM);
             event.accept(ADSB_SERVER_BLOCK_ITEM);
         }
@@ -882,6 +953,7 @@ public class Radio {
             event.accept(BLACK_DIGITAL_RADIO_ITEM);
             event.accept(SONY_RADIO_ITEM);
             event.accept(BLACK_SONY_RADIO_ITEM);
+            event.accept(DIGITRADIO_210_ITEM);
             event.accept(DX3_RADIO_ITEM);
             event.accept(SIGNAL_METER_ITEM);
             event.accept(SPECTRUM_ANALYSER_ITEM);
@@ -968,13 +1040,6 @@ public class Radio {
         event.getDispatcher().register(root);
     }
 
-    private static float fmStaticGain(Dx3ReceiverCatalog.Sample sample) {
-        if (sample == Dx3ReceiverCatalog.Sample.EMPTY) return 0.65f;
-        double bySignal = 0.45 - (sample.signal() - 5.0) * 0.0135;
-        double bySnr = 0.68 - (sample.snr() + 2.0) * 0.024;
-        return (float) Math.max(0.015, Math.min(0.68, Math.max(bySignal, bySnr)));
-    }
-
     @SubscribeEvent
     public void onPlayerTick(PlayerTickEvent.Post event) {
         Player player = event.getEntity();
@@ -1026,7 +1091,7 @@ public class Radio {
                         PacketDistributor.sendToPlayer(serverPlayer, new SyncDx3ReceiverAudioPayload(pos, speakerPosition,
                                 ServerAudioProxy.buildOpusEquivalentMp3ProxyToken(source,
                                         sample.decoded() ? sample.transmitter().getOpusBitrateKbps() : 32),
-                                source, false, 0));
+                                source, false, 0, receiver.getVolume()));
                         String label = sample.decoded() ? sample.transmitter().getServiceLabel() : "";
                         String message = sample.decoded() ? sample.transmitter().getTextMessage() : "";
                         int bars = sample.decoded() ? Math.max(0, Math.min(5,
@@ -1037,10 +1102,14 @@ public class Radio {
                                 bars, false, false, "", "", ""));
                     } else {
                         Dx3ReceiverCatalog.Sample sample = Dx3ReceiverCatalog.sample(receiver);
+                        var fmProfile = com.radiomod.signal.FmAudioProfile.sample(!sample.url().isBlank(), sample.signal(), sample.snr(),
+                                200, com.radiomod.signal.ReceptionEnvironment.sample(player.level(), receiver.receptionPoint()).multipath());
                         PacketDistributor.sendToPlayer(serverPlayer, new SyncDx3ReceiverAudioPayload(pos, speakerPosition,
                                 receiver.isMuted() ? "" : sample.url(),
                                 receiver.isMuted() ? "" : sample.sourceUrl(), receiver.isDab(),
-                                receiver.isDab() || receiver.isMuted() ? 0 : fmStaticGain(sample)));
+                                receiver.isDab() || receiver.isMuted() ? 0 : (float) fmProfile.noise(),
+                                receiver.isMuted() ? 0 : receiver.isDab() ? 1 : (float) fmProfile.audio(),
+                                receiver.isDab() ? 0 : (float) fmProfile.distortion(), receiver.getVolume()));
                         if (receiver instanceof TechnisatReceiverBlockEntity technisat) {
                             SyncDx3PlayerPayload info = sample.info();
                             int frequency = technisat.getRadioMode() == RadioItem.MODE_DAB
@@ -1057,7 +1126,7 @@ public class Radio {
                     String source = sample.decoded() && !receiver.isMuted() ? sample.transmitter().getStreamUrl() : "";
                     PacketDistributor.sendToPlayer(serverPlayer, new SyncDx3ReceiverAudioPayload(pos, speakerPosition,
                             ServerAudioProxy.buildOpusEquivalentMp3ProxyToken(source,
-                                    sample.decoded() ? sample.transmitter().getOpusBitrateKbps() : 32), source, false, 0));
+                                    sample.decoded() ? sample.transmitter().getOpusBitrateKbps() : 32), source, false, 0, receiver.getVolume()));
                 }
             }
         }
@@ -1066,12 +1135,15 @@ public class Radio {
                 && (player.containerMenu instanceof SignalMeterMenu || SignalMeterState.settings(player).pinned)) {
             PacketDistributor.sendToPlayer(serverPlayer, SignalMeterState.sample(player));
         }
-        if (SpectrumAnalyserState.hasAnalyser(player)
-                && (player.containerMenu instanceof SpectrumAnalyserMenu
-                    || SpectrumAnalyserState.settings(player).band == 0 && player.tickCount % 10 == 0))
+        if (player.containerMenu instanceof SpectrumAnalyserMenu spectrum && spectrum.stillValid(player)) {
+            PacketDistributor.sendToPlayer(serverPlayer, spectrum.sample());
+        } else if (SpectrumAnalyserState.hasAnalyser(player)
+                && SpectrumAnalyserState.settings(player).band <= 1 && player.tickCount % 10 == 0) {
             PacketDistributor.sendToPlayer(serverPlayer, SpectrumAnalyserState.sample(player));
+        }
 
         if (PortableDrmRadioItem.isSelected(player) && PortableDrmRadioItem.hasInInventory(player)) {
+            DabArtwork.stopPortableDx3(serverPlayer);
             if (player.tickCount % 20 == 0) {
                 int frequency = PortableDrmRadioItem.frequency(player);
                 DrmReception.Sample drm = DrmReception.samplePortable(player, frequency);
@@ -1094,6 +1166,7 @@ public class Radio {
         }
 
         if (!hasRadioInInventory(player)) {
+            DabArtwork.stopPortableDx3(serverPlayer);
             RdsTextDecoding.clearPlayer(player);
             RadioItem.clearDecodedAfState(player);
             PacketDistributor.sendToPlayer(serverPlayer, new SyncFmReceptionPayload(false, 0, 0, 100, "", "--------"));
@@ -1101,6 +1174,11 @@ public class Radio {
         }
 
         boolean dx3Active = hasDx3InInventory(player) && RadioItem.isDx3Selected(player);
+        boolean backgroundMot = dx3Active && !RadioItem.isTechnisatSelected(player) && hasDx3InInventory(player, false)
+                && RadioItem.getMode(player) == RadioItem.MODE_DAB;
+        boolean pinnedTechnisatMot = dx3Active && RadioItem.isTechnisatSelected(player)
+                && RadioItem.isDx3Pinned(player) && RadioItem.getMode(player) == RadioItem.MODE_DAB;
+        if (!backgroundMot && !pinnedTechnisatMot) DabArtwork.stopPortableDx3(serverPlayer);
         if (!dx3Active || RadioItem.getMode(player) == RadioItem.MODE_DRM) {
             RdsTextDecoding.clearPlayer(player);
         }
@@ -1131,29 +1209,42 @@ public class Radio {
                     RadioItem.getDabStationMux(player), RadioItem.getDx3FmPi(player),
                     RadioItem.getDx3LinkId(player), RadioItem.getDx3LinkMode(player)));
         }
-        boolean dx3Dab = dx3Active
-                && RadioItem.getMode(player) == RadioItem.MODE_DAB
+        boolean dx3Digital = dx3Active
+                && (RadioItem.getMode(player) == RadioItem.MODE_DAB || RadioItem.getMode(player) == RadioItem.MODE_FM_PLUS)
                 && !RadioItem.getDabStationSid(player).isBlank();
-        if (dx3Dab) {
+        if (dx3Digital) {
             Dx3Catalog.DabPlayback playback = Dx3Catalog.findDabPlayback(player);
             PacketDistributor.sendToPlayer(serverPlayer, new SyncDx3PlaybackPayload(
                     RadioItem.getDabChannelIndex(player), RadioItem.getDabStationSid(player),
                     RadioItem.getDabStationMux(player), playback.streamUrl(), playback.sourceUrl(),
                     (int) Math.round(playback.signalDbuv() * 10.0),
-                    (int) Math.round(playback.snrDb() * 10.0)));
+                    (int) Math.round(playback.snrDb() * 10.0), playback.analogAudio()));
         }
         if (dx3Active && RadioItem.getMode(player) != RadioItem.MODE_DRM && player.tickCount % 20 == 0) {
             Dx3Catalog.PlayerInfo info = Dx3Catalog.playerInfo(player);
             PacketDistributor.sendToPlayer(serverPlayer, new SyncDx3PlayerPayload(0, info.active(),
                     info.ps(), info.longPs(), info.rt(), info.pty(), info.bars(), false, "",
-                    info.bitrateKbps(), info.codec(), info.rds(), info.lic(), info.title(), info.artist()));
+                    info.bitrateKbps(), info.codec(), info.rds(), info.lic(), info.title(), info.artist(), info.snrDb()));
+            if (backgroundMot) DabArtwork.tickPortableDx3(serverPlayer, info.artwork());
+            else if (pinnedTechnisatMot) DabArtwork.portableDx3(serverPlayer).sample(serverPlayer, "technisat", info.artwork());
+            if (RadioItem.isDx3Pinned(player)) {
+                DabArtwork.HudImage artwork;
+                if (RadioItem.getMode(player) == RadioItem.MODE_DAB) {
+                    artwork = DabArtwork.hudArtwork(serverPlayer,
+                            RadioItem.isTechnisatSelected(player) ? "technisat" : "dx3", info.artwork());
+                } else {
+                    int[] logo = Dx3Catalog.playerLogo(player);
+                    artwork = logo == null ? null : new DabArtwork.HudImage(logo, null);
+                }
+                SyncDx3LogoPayload.syncHud(serverPlayer, artwork);
+            }
         }
 
         FmSyncSample sample = findBestFmForPlayer(player.level(), player.position(), player);
-        if (!dx3Dab && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
+        if (!dx3Digital && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
             autoRetuneDabForPlayer(player);
         }
-        if (RadioItem.getMode(player) == RadioItem.MODE_DAB && !dx3Dab
+        if (RadioItem.getMode(player) == RadioItem.MODE_DAB && !dx3Digital
                 && !RadioItem.isTechnisatSelected(player)) {
             int channelIndex = DabChannel.clampIndex(RadioItem.getDabChannelIndex(player));
             DabSample dab = findPlayableDabSample(player,
@@ -1196,7 +1287,7 @@ public class Radio {
             if (inventory.items.get(i).is(BLACK_DIGITAL_RADIO_ITEM.get())) {
                 return true;
             }
-            if (inventory.items.get(i).is(SONY_RADIO_ITEM.get()) || inventory.items.get(i).is(BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (inventory.items.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
             if (inventory.items.get(i).is(DX3_RADIO_ITEM.get())) {
                 return true;
             }
@@ -1212,7 +1303,7 @@ public class Radio {
             if (inventory.offhand.get(i).is(BLACK_DIGITAL_RADIO_ITEM.get())) {
                 return true;
             }
-            if (inventory.offhand.get(i).is(SONY_RADIO_ITEM.get()) || inventory.offhand.get(i).is(BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (inventory.offhand.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
             if (inventory.offhand.get(i).is(DX3_RADIO_ITEM.get())) {
                 return true;
             }
@@ -1222,14 +1313,18 @@ public class Radio {
     }
 
     private static boolean hasDx3InInventory(Player player) {
+        return hasDx3InInventory(player, true);
+    }
+
+    private static boolean hasDx3InInventory(Player player, boolean includeTechnisat) {
         Inventory inventory = player.getInventory();
         for (ItemStack stack : inventory.items) {
-            if (stack.is(DX3_RADIO_ITEM.get()) || stack.is(TECHNISAT_RADIO_ITEM.get())) {
+            if (stack.is(DX3_RADIO_ITEM.get()) || includeTechnisat && stack.is(TECHNISAT_RADIO_ITEM.get())) {
                 return true;
             }
         }
         for (ItemStack stack : inventory.offhand) {
-            if (stack.is(DX3_RADIO_ITEM.get()) || stack.is(TECHNISAT_RADIO_ITEM.get())) {
+            if (stack.is(DX3_RADIO_ITEM.get()) || includeTechnisat && stack.is(TECHNISAT_RADIO_ITEM.get())) {
                 return true;
             }
         }
@@ -1369,7 +1464,9 @@ public class Radio {
             );
             signalDbuv += transmitter.antennaGainToward(radioPosition);
             signalDbuv = MeteorScatter.signal(level, transmitter, radioPosition, frequencyKhz, signalDbuv, underwater);
-            double snrDb = SignalMath.calculateSnrDb(signalDbuv, noiseFloorDbuv);
+            signalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, signalDbuv);
+            double snrDb = com.radiomod.signal.FmSidebandInterference.analogueSnr(level, radioPosition, underwater,
+                    transmitter, frequencyKhz, 180, signalDbuv, noiseFloorDbuv);
             FmStationSample sample = new FmStationSample(signalDbuv, snrDb, streamUrl == null ? "" : streamUrl.trim(), transmitter);
 
             if (bestAny == null || signalDbuv > bestAny.signalDbuv()) {
@@ -1566,8 +1663,8 @@ public class Radio {
         String streamUrl = station == null ? "" : station.streamUrl();
         return new DabSample(group.signalDbuv(), group.snrDb(), linked.name(),
                 station == null ? "" : station.sid(), station == null ? "" : station.label(), streamUrl,
-                station == null ? 0 : station.bitrateKbps(), transmitter.getDabVersion(),
-                calculateDabState(group.signalDbuv(), group.snrDb(), transmitter.getErrorCorrection(), 0.8), transmitter);
+                station == null ? 0 : station.audioKbps(transmitter), station == null ? transmitter.getDabVersion() : station.version(transmitter),
+                station == null ? 0 : station.protection(transmitter).decodeState(group.signalDbuv(), group.snrDb()), transmitter);
     }
 
     @Nullable
@@ -1588,11 +1685,6 @@ public class Radio {
             }
         }
         return ensemble.stations().get(0);
-    }
-
-    private static int calculateDabState(double signalDbuv, double snrDb,
-                                         com.radiomod.signal.DabErrorCorrection ec, double bias) {
-        return ec.decodeState(signalDbuv, snrDb, bias);
     }
 
     private record FmStationSample(double signalDbuv, double snrDb, String streamUrl, TransmitterBlockEntity transmitter) {

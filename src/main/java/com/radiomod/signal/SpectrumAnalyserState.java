@@ -6,6 +6,8 @@ import com.radiomod.blockentity.DabServerBlockEntity;
 import com.radiomod.blockentity.DrmTransmitterBlockEntity;
 import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.blockentity.VorTransmitterBlockEntity;
+import com.radiomod.blockentity.WebserverBlockEntity;
+import net.minecraft.nbt.CompoundTag;
 import com.radiomod.network.SyncSpectrumPayload;
 import com.radiomod.server.ServerAudioProxy;
 import java.util.ArrayList;
@@ -22,6 +24,7 @@ import net.minecraft.server.level.ServerLevel;
 
 /** Server-owned tuning and received transmitter readings. Visual noise is client-only. */
 public final class SpectrumAnalyserState {
+    public static final String ANTENNA_REQUIRED = "Link an antenna to the laptop";
     private static final Map<UUID, Settings> SETTINGS = new HashMap<>();
     private static SyncSpectrumPayload clientSnapshot;
     private static long clientUpdatedAt;
@@ -31,9 +34,33 @@ public final class SpectrumAnalyserState {
     public static final class Settings {
         public int band = 1; // FM, DAB, DRM, VOR, ADS-B; selected by frequency
         public int selectedService;
+        private boolean fmDataOnly;
         public final int[] centers = {101_700, 220_352, 1_000, 113_000, 1_090_000};
         public final int[] spans = {2_000, 4_000, 100, 2_000, 2_000};
         public final int[] bandwidths = {200, 1_536, 10, 50, 1_000};
+
+        public CompoundTag save() {
+            var tag = new CompoundTag();
+            tag.putInt("Band", band);
+            tag.putInt("Service", selectedService);
+            tag.putIntArray("Centers", centers);
+            tag.putIntArray("Spans", spans);
+            tag.putIntArray("Bandwidths", bandwidths);
+            return tag;
+        }
+
+        public void load(CompoundTag tag) {
+            if (tag.contains("Band")) band = Math.clamp(tag.getInt("Band"), 0, centers.length - 1);
+            selectedService = Math.clamp(tag.getInt("Service"), 0, 31);
+            int[] frequencies = tag.getIntArray("Centers");
+            int[] widths = tag.getIntArray("Spans");
+            int[] filters = tag.getIntArray("Bandwidths");
+            for (int i = 0; i < centers.length; i++) {
+                if (i < frequencies.length) centers[i] = Math.clamp(frequencies[i], min(i), max(i));
+                if (i < widths.length) spans[i] = Math.clamp(widths[i], minSpan(i), maxSpan(i));
+                if (i < filters.length) bandwidths[i] = Math.clamp(filters[i], minBandwidth(i), maxBandwidth(i));
+            }
+        }
     }
 
     public static Settings settings(Player player) {
@@ -75,30 +102,51 @@ public final class SpectrumAnalyserState {
     public static int minSpan(int band) { return new int[]{500, 2_000, 25, 500, 500}[band]; }
     public static int maxSpan(int band) { return new int[]{10_000, 12_000, 5_000, 10_000, 5_000}[band]; }
     public static int minBandwidth(int band) { return new int[]{50, 500, 5, 25, 250}[band]; }
-    public static int maxBandwidth(int band) { return new int[]{400, 2_000, 20, 200, 2_000}[band]; }
+    public static int maxBandwidth(int band) { return new int[]{1_000, 2_000, 20, 200, 2_000}[band]; }
     public static int bandwidthStep(int band) { return new int[]{50, 250, 5, 25, 250}[band]; }
     public static int tuneStep(int band) { return new int[]{100, 100, 5, 50, 1_000}[band]; }
     public static void tune(Settings s, int khz) {
         int band = bandFor(khz);
         if (band < 0) return;
-        if (s.band != band) s.selectedService = 0;
+        if (s.band != band || s.centers[band] != khz) s.selectedService = 0;
         s.band = band;
         s.centers[band] = khz;
     }
 
     public static SyncSpectrumPayload sample(Player player) {
-        Settings s = settings(player);
+        return sample(player, null);
+    }
+
+    public static SyncSpectrumPayload sample(Player player, WebserverBlockEntity laptop) {
+        Settings s = laptop == null ? settings(player) : laptop.spectrumSettings();
+        var level = player.level();
+        boolean connected = laptop == null || laptop.hasAntennaConnected();
+        BlockPos receivePos = laptop == null ? player.blockPosition() : laptop.receivePos();
+        Vec3 receiver = laptop == null ? player.position() : MovingRadioPositions.world(level, receivePos);
+        boolean underwater = laptop == null ? player.isUnderWater()
+                : level.getFluidState(receivePos).is(net.minecraft.tags.FluidTags.WATER);
         int band = s.band, center = s.centers[band], span = s.spans[band];
-        Vec3 receiver = player.position();
-        int overhead = SignalMath.countOverheadBlocks(player.level(), receiver);
+        int overhead = connected ? SignalMath.countOverheadBlocks(level, receiver) : 0;
+        ReceptionEnvironment.Sample environment = ReceptionEnvironment.sample(level, receiver);
+        double speed = laptop == null ? ReceptionEnvironment.speedBlocksPerSecond(player) : 0;
+        int speedTenths = (int) Math.round(speed * 10);
         double floor = SignalMath.calculateNoiseFloorDbuv(receiver);
+        if (!connected) {
+            int noise = (int) Math.round(floor * 10);
+            return new SyncSpectrumPayload(band, center, span, s.bandwidths[band], noise, noise, 0,
+                    List.of(), false, noise, 0, "", "", SyncSpectrumPayload.RdsReading.EMPTY,
+                    ANTENNA_REQUIRED, List.of(), 0, 0, 0, 0, false,
+                    SyncSpectrumPayload.FmPlusReading.EMPTY, SyncSpectrumPayload.NO_FM_MPX);
+        }
         double tunedSignal = Double.NEGATIVE_INFINITY;
+        double tunedDabSnr = 0;
         boolean signalPresent = false;
         String sourceUrl = "";
         String serviceInfo = "";
         int adsbContacts = 0;
         boolean dabPlus = true;
         int dabBitrate = 64;
+        int dabCorrection = 2;
         int drmBitrate = 32;
         List<SyncSpectrumPayload.Service> services = new ArrayList<>();
         TransmitterBlockEntity tunedFm = null;
@@ -106,59 +154,75 @@ public final class SpectrumAnalyserState {
         List<SyncSpectrumPayload.Carrier> carriers = new ArrayList<>();
         if (band == 1) {
             DabSfnReception.Group selected = null;
-            for (DabSfnReception.Group group : DabSfnReception.scan(player, overhead, 0)) {
+            var received = laptop == null ? DabSfnReception.scan(player, overhead, 0)
+                    : DabSfnReception.scan(level, receiver, overhead, 0, underwater, receivePos, laptop.getBlockPos());
+            for (DabSfnReception.Group group : received) {
                 if (Math.abs(group.frequencyKhz() - center) > span / 2 + 1_000) continue;
                 carriers.add(new SyncSpectrumPayload.Carrier(group.frequencyKhz(), 1_536,
                         (int) Math.round(group.signalDbuv() * 10), 1));
                 if (Math.abs(group.frequencyKhz() - center) <= 100
                         && s.bandwidths[band] >= 1_536 && group.signalDbuv() > tunedSignal) {
                     tunedSignal = group.signalDbuv();
-                    signalPresent = group.transmitter().getErrorCorrection()
-                            .decodeState(group.signalDbuv(), group.snrDb(), 0) > 0;
+                    tunedDabSnr = group.snrDb();
                     selected = group;
                 }
             }
-            if (signalPresent && selected != null) {
+            if (selected != null) {
                 var tx = selected.transmitter();
-                serviceInfo = selected.ensemble().name() + "  " + tx.getDabVersion().getLabel()
-                        + "  EC " + tx.getErrorCorrection().getLabel() + "  TII " + tx.getTiiCode();
+                serviceInfo = selected.ensemble().name() + "  TII " + tx.getTiiCode();
                 List<DabServerBlockEntity.DabStationDefinition> stations = selected.ensemble().stations();
                 s.selectedService = Math.clamp(s.selectedService, 0, Math.max(0, stations.size() - 1));
                 for (int i = 0; i < Math.min(32, stations.size()); i++) {
                     var station = stations.get(i);
                     services.add(new SyncSpectrumPayload.Service(station.label(),
-                            station.bitrateKbps() + " kbps  SID " + station.sid()
+                            station.version(tx).getLabel() + "  " + station.audioKbps(tx) + " kbps  " + station.protection(tx).getLabel() + "  SID " + station.sid()
                                     + (station.lic().isBlank() ? "" : "  LIC " + station.lic()),
                             i == s.selectedService));
                 }
                 if (!stations.isEmpty()) {
                     var station = stations.get(s.selectedService);
-                    sourceUrl = station.streamUrl().trim();
-                    dabPlus = tx.getDabVersion() == DabVersion.DAB_PLUS;
-                    dabBitrate = station.bitrateKbps();
+                    var protection = station.protection(tx);
+                    signalPresent = protection.decodeState(selected.signalDbuv(), selected.snrDb()) > 0;
+                    if (signalPresent) sourceUrl = station.streamUrl().trim();
+                    dabCorrection = protection.ordinal();
+                    dabPlus = station.version(tx) == DabVersion.DAB_PLUS;
+                    dabBitrate = station.audioKbps(tx);
                     serviceInfo = "LIC " + (station.lic().isBlank() ? "—" : station.lic()) + "  "
-                            + serviceInfo + "  " + station.label() + "  " + station.bitrateKbps() + " kbps";
+                            + serviceInfo + "  " + station.label() + "  " + dabBitrate + " kbps  " + protection.getLabel();
                 }
             }
-        } else {
-            for (BlockPos pos : SignalNetwork.getTransmitters(player.level())) {
-                if (band == 0 && player.level().getBlockEntity(pos) instanceof TransmitterBlockEntity tx) {
+        } else if (band == 0 || band == 2) {
+            for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
+                if (band == 0 && level.getBlockEntity(pos) instanceof TransmitterBlockEntity tx) {
                     if (Math.abs(tx.getFrequencyKhz() - center) > span / 2 + 300) continue;
+                    double rxGain = receiveGain(laptop, receivePos, pos);
                     double strength = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(),
                             tx.getFrequencyKhz(), tx.hasAntennaConnected(), tx.isDirectionalEnabled(),
                             tx.getDirectionDegrees(), Vec3.atCenterOf(pos), receiver, overhead,
-                            player.isUnderWater()) + tx.antennaGainToward(receiver);
-                    strength = MeteorScatter.signal(player.level(), tx, receiver, tx.getFrequencyKhz(),
-                            strength, player.isUnderWater());
+                            underwater) + tx.antennaGainToward(receiver) + rxGain;
+                    strength = MeteorScatter.signal(level, tx, receiver, tx.getFrequencyKhz(),
+                            strength, underwater);
+                    strength = SignalMath.applyFmEnvironment(level, receiver, strength);
                     carriers.add(new SyncSpectrumPayload.Carrier(tx.getFrequencyKhz(), 180,
                             (int) Math.round(strength * 10), 0));
+                    if (tx.fmPlus.enabled) {
+                        var plus = tx.fmPlus;
+                        int bands = FmSidebandInterference.sidebandCount(plus);
+                        int width = FmSidebandInterference.sidebandWidth(plus);
+                        for (int side = 0; side < bands; side++) {
+                            int sideCenter = FmSidebandInterference.sidebandCenter(tx.getFrequencyKhz(), plus, side);
+                            carriers.add(new SyncSpectrumPayload.Carrier(sideCenter, width,
+                                    (int) Math.round((strength + plus.injectionDb) * 10), 1));
+                        }
+                    }
                     if (Math.abs(tx.getFrequencyKhz() - center) <= Math.min(100, s.bandwidths[band] / 2)) {
                         double tuned = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(),
                                 center, tx.hasAntennaConnected(), tx.isDirectionalEnabled(),
                                 tx.getDirectionDegrees(), Vec3.atCenterOf(pos), receiver, overhead,
-                                player.isUnderWater()) + tx.antennaGainToward(receiver);
-                        tuned = MeteorScatter.signal(player.level(), tx, receiver, center,
-                                tuned, player.isUnderWater());
+                                underwater) + tx.antennaGainToward(receiver) + rxGain;
+                        tuned = MeteorScatter.signal(level, tx, receiver, center,
+                                tuned, underwater);
+                        tuned = SignalMath.applyFmEnvironment(level, receiver, tuned);
                         tuned += 10 * Math.log10(Math.min(1.0, s.bandwidths[band] / 180.0));
                         if (tuned > tunedSignal) {
                             tunedSignal = tuned;
@@ -168,14 +232,15 @@ public final class SpectrumAnalyserState {
                             tunedFmPos = pos;
                         }
                     }
-                } else if (band == 2 && player.level().getBlockEntity(pos) instanceof DrmTransmitterBlockEntity tx) {
+                } else if (band == 2 && level.getBlockEntity(pos) instanceof DrmTransmitterBlockEntity tx) {
                     if (Math.abs(tx.getFrequencyKhz() - center) > span / 2 + 30) continue;
-                    double strength = DrmSignal.signal(player.level(), tx, player.blockPosition(),
-                            tx.getFrequencyKhz(), player.isUnderWater());
+                    double rxGain = receiveGain(laptop, receivePos, pos);
+                    double strength = DrmSignal.signal(level, tx, receivePos,
+                            tx.getFrequencyKhz(), underwater) + rxGain;
                     carriers.add(new SyncSpectrumPayload.Carrier(tx.getFrequencyKhz(), tx.getBandwidthKhz(),
                             (int) Math.round(strength * 10), 2));
-                    double tuned = DrmSignal.signal(player.level(), tx, player.blockPosition(),
-                            center, player.isUnderWater()) - 8;
+                    double tuned = DrmSignal.signal(level, tx, receivePos,
+                            center, underwater) + rxGain - (laptop == null ? 8 : 0);
                     if (s.bandwidths[band] >= tx.getBandwidthKhz()
                             && Math.abs(tx.getFrequencyKhz() - center) <= tx.getBandwidthKhz() / 2 + 2
                             && tuned > tunedSignal) {
@@ -194,11 +259,11 @@ public final class SpectrumAnalyserState {
                 }
             }
         }
-        if (band == 3 && player.level() instanceof ServerLevel level) {
-            for (BlockPos pos : VorNetwork.get(level)) {
+        if (band == 3 && level instanceof ServerLevel serverLevel) {
+            for (BlockPos pos : VorNetwork.get(serverLevel)) {
                 if (!(level.getBlockEntity(pos) instanceof VorTransmitterBlockEntity vor)
                         || !vor.hasAntennaConnected() || Math.abs(vor.frequencyKhz() - center) > span / 2 + 100) continue;
-                var fix = VorReception.receive(level, receiver, vor.frequencyKhz());
+                var fix = VorReception.receive(serverLevel, receiver, vor.frequencyKhz());
                 if (fix == null || !fix.transmitterPos().equals(pos)) continue;
                 double strength = floor + Math.max(0, fix.snrDb());
                 carriers.add(new SyncSpectrumPayload.Carrier(vor.frequencyKhz(), 30,
@@ -209,8 +274,8 @@ public final class SpectrumAnalyserState {
                 }
             }
         }
-        if (band == 4 && player.level() instanceof ServerLevel level && Math.abs(center - 1_090_000) <= span / 2 + 1_000) {
-            var contacts = AdsbReception.receivePortable(level, receiver);
+        if (band == 4 && level instanceof ServerLevel serverLevel && Math.abs(center - 1_090_000) <= span / 2 + 1_000) {
+            var contacts = AdsbReception.receivePortable(serverLevel, receiver);
             adsbContacts = contacts.size();
             if (!contacts.isEmpty()) {
                 double bestSnr = contacts.stream().mapToDouble(AdsbReception.Contact::snrDb).max().orElse(0);
@@ -233,12 +298,19 @@ public final class SpectrumAnalyserState {
                 captured = Math.max(captured, carrier.signalTenths() / 10.0 + 10 * Math.log10(fraction));
             }
         }
-        double snr = Double.isFinite(tunedSignal) ? SignalMath.calculateSnrDb(tunedSignal, floor) : 0;
+        double snr = band == 0 && tunedFm != null
+                ? FmSidebandInterference.analogueSnr(level, receiver, underwater, tunedFm,
+                        center, s.bandwidths[band], tunedSignal, floor)
+                : band == 1 ? tunedDabSnr
+                : Double.isFinite(tunedSignal) ? SignalMath.calculateSnrDb(tunedSignal, floor) : 0;
+        int fmMpxSnr = band == 0 && signalPresent ? (int) Math.round(snr * 10)
+                : SyncSpectrumPayload.NO_FM_MPX;
         SyncSpectrumPayload.RdsReading rds;
-        if (band == 0) rds = SpectrumRdsDecoder.sample(player, tunedFmPos, tunedFm,
+        Object decoder = laptop == null ? player : laptop;
+        if (band == 0) rds = SpectrumRdsDecoder.sample(decoder, level.getGameTime(), tunedFmPos, tunedFm,
                 center, tunedSignal, snr);
         else {
-            SpectrumRdsDecoder.clear(player);
+            SpectrumRdsDecoder.clear(decoder);
             rds = SyncSpectrumPayload.RdsReading.EMPTY;
         }
         if (serviceInfo.length() > 200) serviceInfo = serviceInfo.substring(0, 200);
@@ -247,10 +319,67 @@ public final class SpectrumAnalyserState {
                         dabPlus, dabBitrate)
                 : band == 2 ? ServerAudioProxy.buildOpusEquivalentMp3ProxyToken(sourceUrl, drmBitrate)
                 : ServerAudioProxy.buildProxyToken(sourceUrl) : "";
+        boolean digitalAudio = band == 1 || band == 2 || band == 0 && s.selectedService > 0 && !s.fmDataOnly;
+        if (band == 0 && digitalAudio && (tunedFm == null || !tunedFm.fmPlus.enabled)) {
+            signalPresent = false;
+            audioUrl = "";
+        }
+        SyncSpectrumPayload.FmPlusReading plusReading = SyncSpectrumPayload.FmPlusReading.EMPTY;
+        if (band == 0 && tunedFm != null && tunedFm.fmPlus.enabled) {
+            var config = tunedFm.fmPlus;
+            double digitalSignal = laptop == null ? FmPlusReception.signal(player, tunedFm)
+                    : tunedSignal + environment.multipath() * 1.5 + config.injectionDb;
+            double digitalSnr = laptop == null ? FmPlusReception.snr(player, tunedFm, digitalSignal)
+                    : FmPlusReception.snr(level, receiver, underwater, tunedFm, digitalSignal, 0);
+            boolean detected = digitalSignal > floor
+                    && fmPlusFitsPassband(tunedFm, center, s.bandwidths[band]);
+            boolean decoded = detected && digitalSignal >= 0 && digitalSnr >= config.minimumSnr()
+                    && FmPlusMobility.keepsLock(speed, config.bits());
+            plusReading = new SyncSpectrumPayload.FmPlusReading(detected, decoded, config.bits(),
+                    (int) Math.round(digitalSignal * 10), (int) Math.round(digitalSnr * 10), (int) Math.round(config.minimumSnr() * 10));
+            s.selectedService = Math.clamp(s.selectedService, 0, config.channels());
+            if (decoded) services.add(new SyncSpectrumPayload.Service("Analogue FM", "Original FM programme", s.selectedService == 0));
+            for (int i = 0; decoded && i < config.channels(); i++) {
+                String label = config.services[i].getString("name");
+                if (label.isBlank()) label = (config.opus ? "eFM+ " : "FM+ ") + (i + 1);
+                services.add(new SyncSpectrumPayload.Service(label,
+                        (config.isDataOnly() ? "FM audio" : config.bitrate() / config.channels() + " kbps"), s.selectedService == i + 1));
+            }
+            if (s.selectedService > 0) {
+                var service = new FmPlusReception.Service(tunedFm, s.selectedService - 1, digitalSignal, digitalSnr);
+                s.fmDataOnly = config.isDataOnly();
+                digitalAudio = !config.isDataOnly();
+                signalPresent = config.isDataOnly() ? tunedSignal > -12 : decoded;
+                sourceUrl = service.source();
+                audioUrl = signalPresent && !sourceUrl.isBlank() ? service.token() : "";
+                if (digitalAudio) { tunedSignal = digitalSignal; snr = digitalSnr; }
+                serviceInfo = decoded ? (config.opus ? "eFM+ " : "FM+ ") + service.metadata().getString("name")
+                        + " · " + service.radiotext() : "FM+ metadata unavailable";
+                if (serviceInfo.length() > 200) serviceInfo = serviceInfo.substring(0, 200);
+            }
+        }
         return new SyncSpectrumPayload(band, center, span, s.bandwidths[band],
                 (int) Math.round(floor * 10), (int) Math.round(captured * 10), overhead, List.copyOf(carriers),
                 signalPresent, (int) Math.round((Double.isFinite(tunedSignal) ? tunedSignal : floor) * 10),
                 (int) Math.round(snr * 10), audioUrl, audioUrl.isBlank() ? "" : sourceUrl, rds,
-                serviceInfo, List.copyOf(services), adsbContacts);
+                serviceInfo, List.copyOf(services), adsbContacts,
+                (int) Math.round(environment.multipath() * 10), speedTenths, dabCorrection, digitalAudio, plusReading, fmMpxSnr);
     }
+
+    private static double receiveGain(WebserverBlockEntity laptop, BlockPos antenna, BlockPos transmitter) {
+        return laptop == null ? 0 : SignalMath.linkedAntennaGainDb(laptop.getLevel(), antenna,
+                laptop.getBlockPos(), Vec3.atCenterOf(transmitter));
+    }
+
+    private static boolean fmPlusFitsPassband(TransmitterBlockEntity transmitter, int center, int bandwidth) {
+        FmPlusConfig config = transmitter.fmPlus;
+        int count = FmSidebandInterference.sidebandCount(config);
+        int width = FmSidebandInterference.sidebandWidth(config);
+        for (int side = 0; side < count; side++) {
+            int sideCenter = FmSidebandInterference.sidebandCenter(transmitter.getFrequencyKhz(), config, side);
+            if (2 * Math.abs(sideCenter - center) + width > bandwidth) return false;
+        }
+        return true;
+    }
+
 }

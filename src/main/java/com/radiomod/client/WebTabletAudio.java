@@ -5,6 +5,9 @@ import javax.sound.sampled.AudioInputStream;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.SourceDataLine;
 import net.minecraft.client.Minecraft;
+import com.radiomod.Config;
+import com.radiomod.client.screen.WebTabletScreen;
+import com.radiomod.client.screen.MagicDabScreen;
 import net.minecraft.sounds.SoundSource;
 
 /** Private tablet playback with FM static mixed according to received quality. */
@@ -24,6 +27,13 @@ public final class WebTabletAudio {
     public synchronized void play(Minecraft minecraft, boolean drm, boolean signal,
                                   double signalDbuv, double snrDb, String token, String fallback,
                                   double minimumNoise, double audioScale) {
+        play(minecraft, drm, signal, signalDbuv, snrDb, token, fallback,
+                minimumNoise, audioScale, 0);
+    }
+
+    public synchronized void play(Minecraft minecraft, boolean drm, boolean signal,
+                                  double signalDbuv, double snrDb, String token, String fallback,
+                                  double minimumNoise, double audioScale, double distortion) {
         String url = signal ? FmAudioManager.resolvePlayableUrl(minecraft, token) : "";
         if (drm && url.isBlank()) { stop(); return; }
         String backup = signal ? FmAudioManager.resolvePlayableUrl(minecraft, fallback) : "";
@@ -33,8 +43,12 @@ public final class WebTabletAudio {
             stream = new Stream(url, backup);
         }
         double volume = minecraft.options.getSoundSourceVolume(SoundSource.RECORDS)
-                * minecraft.options.getSoundSourceVolume(SoundSource.MASTER);
+                * minecraft.options.getSoundSourceVolume(SoundSource.MASTER)
+                * ((minecraft.screen instanceof WebTabletScreen || minecraft.screen instanceof MagicDabScreen
+                        ? Config.WEB_RADIO_VOLUME.get() : Config.SPECTRUM_VOLUME.get()) / 100.0);
         stream.volume = volume;
+        stream.analogue = !drm;
+        stream.distortion = clamp(distortion);
         if (drm) {
             stream.audioGain = 1;
             stream.noiseGain = 0;
@@ -42,25 +56,29 @@ public final class WebTabletAudio {
             stream.audioGain = 0;
             stream.noiseGain = 0.68;
         } else {
-            double audio, noise;
-            if (snrDb >= 24) { audio = 1; noise = .015; }
-            else if (snrDb >= 16) {
-                double fade = (24 - snrDb) / 8;
-                audio = lerp(fade, 1, .88); noise = lerp(fade, .015, .04);
-            } else if (snrDb >= 8) {
-                double fade = (16 - snrDb) / 8;
-                audio = lerp(fade, .88, .58); noise = lerp(fade, .04, .12);
-            } else if (snrDb >= 4) {
-                double fade = (8 - snrDb) / 4;
-                audio = lerp(fade, .58, .24); noise = lerp(fade, .12, .34);
-            } else {
-                double fade = clamp((4 - snrDb) / 6);
-                audio = lerp(fade, .24, 0); noise = lerp(fade, .34, .68);
-            }
-            double signalFade = clamp((signalDbuv - 5) / 15);
-            stream.audioGain = audio * lerp(signalFade, .18, 1) * clamp(audioScale);
-            stream.noiseGain = Math.max(minimumNoise, Math.max(noise, lerp(signalFade, .62, .08)));
+            var profile = com.radiomod.signal.FmAudioProfile.sample(signal, signalDbuv, snrDb, 200, 0);
+            stream.audioGain = profile.audio() * clamp(audioScale);
+            stream.noiseGain = Math.max(minimumNoise, profile.noise());
         }
+        if (start) stream.start();
+    }
+
+    public synchronized void playProfile(Minecraft minecraft, boolean signal, String token, String fallback,
+                                         com.radiomod.signal.FmAudioProfile.Mix profile) {
+        play(minecraft, false, signal, 98, 53, token, fallback, profile.noise(), 1, profile.distortion());
+        stream.audioGain = profile.audio();
+        stream.noiseGain = profile.noise();
+    }
+
+    public synchronized void tone(Minecraft minecraft, double snr) {
+        boolean start = stream == null || !stream.url.equals("antenna-tone");
+        if (start) {
+            stop();
+            stream = new Stream("antenna-tone", "");
+        }
+        stream.volume = minecraft.options.getSoundSourceVolume(SoundSource.RECORDS)
+                * minecraft.options.getSoundSourceVolume(SoundSource.MASTER) * Config.WEB_RADIO_VOLUME.get() / 100.0;
+        stream.toneHz = 240 + Math.clamp(snr, 0, 40) * 18;
         if (start) stream.start();
     }
 
@@ -73,7 +91,10 @@ public final class WebTabletAudio {
     private static final class Stream extends Thread {
         private final String url, fallback;
         private volatile boolean playing = true;
-        private volatile double volume, audioGain, noiseGain;
+        private volatile double volume, audioGain, noiseGain, distortion, toneHz;
+        private double phase;
+        private volatile boolean analogue;
+        private final com.radiomod.signal.FmAudioProfile.Processor processor = new com.radiomod.signal.FmAudioProfile.Processor();
         private volatile AudioInputStream input;
         private volatile SourceDataLine line;
         private int noiseState = 0x2468ACE1;
@@ -89,6 +110,21 @@ public final class WebTabletAudio {
                 output.open(FORMAT, 16_384);
                 output.start();
                 byte[] source = new byte[8192], mixed = new byte[8192];
+                if (url.equals("antenna-tone")) {
+                    while (playing) {
+                        double step = 2 * Math.PI * toneHz / 44_100;
+                        double amplitude = 1600 * volume;
+                        for (int i = 0; i < mixed.length; i += 4) {
+                            int sample = (int) (Math.sin(phase) * amplitude);
+                            phase += step;
+                            if (phase > 2 * Math.PI) phase -= 2 * Math.PI;
+                            mixed[i] = mixed[i + 2] = (byte) sample;
+                            mixed[i + 1] = mixed[i + 3] = (byte) (sample >> 8);
+                        }
+                        output.write(mixed, 0, mixed.length);
+                    }
+                    return;
+                }
                 if (url.isBlank()) {
                     while (playing) { mix(null, mixed, mixed.length); output.write(mixed, 0, mixed.length); }
                     return;
@@ -125,9 +161,10 @@ public final class WebTabletAudio {
                 double audio = smoothAudioGain * volume;
                 double staticLevel = smoothNoiseGain * Math.sqrt(Math.max(0, smoothNoiseGain)) * volume;
                 short sample = source == null ? 0 : (short) ((source[i + 1] << 8) | (source[i] & 255));
+                double distorted = processor.process(sample, (i / 2) % 2, analogue, distortion);
                 noiseState = noiseState * 1103515245 + 12345;
                 int centered = ((noiseState >>> 16) & 0xFFFF) - 32768;
-                int value = (int) Math.round(sample * audio + centered * .026 * staticLevel);
+                int value = (int) Math.round(distorted * audio + centered * .026 * staticLevel);
                 value = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
                 out[i] = (byte) value;
                 out[i + 1] = (byte) (value >> 8);

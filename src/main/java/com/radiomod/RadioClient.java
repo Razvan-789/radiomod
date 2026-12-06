@@ -24,6 +24,11 @@ import com.radiomod.client.screen.NavigatorScreen;
 import com.radiomod.client.screen.VorTransmitterScreen;
 import com.radiomod.client.screen.RadioDisplayScreen;
 import com.radiomod.client.RadioDisplayRenderer;
+import com.radiomod.client.Dx3SignalIndicator;
+import com.radiomod.signal.DabArtwork.HudImage;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import javax.imageio.ImageIO;
 import com.radiomod.menu.RadioDisplayMenu;
 import com.radiomod.menu.RegistryMenu;
 import com.radiomod.menu.WebTabletMenu;
@@ -33,6 +38,8 @@ import com.radiomod.menu.NavigatorMenu;
 import com.radiomod.menu.VorTransmitterMenu;
 import com.radiomod.client.FmAudioManager;
 import com.radiomod.client.SpectrumAnalyserAudio;
+import com.radiomod.client.SpectrumConstellation;
+import com.radiomod.network.SyncSpectrumPayload;
 import com.radiomod.client.PlacedReceiverAudioManager;
 import com.radiomod.item.RadioItem;
 import com.radiomod.item.TechnisatRadioItem;
@@ -46,6 +53,8 @@ import com.radiomod.signal.NavigatorHudState;
 import com.radiomod.network.SyncTechnisatReceiverHudPayload;
 import com.radiomod.signal.FmReceptionState;
 import com.radiomod.signal.Dx3PlayerState;
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.renderer.texture.DynamicTexture;
 import com.radiomod.network.SyncDx3PlayerPayload;
 import java.util.Locale;
 import net.neoforged.api.distmarker.Dist;
@@ -111,11 +120,13 @@ public class RadioClient {
                 (RadioMenu menu, Inventory inventory, Component title) -> new RadioScreen(menu, inventory, title, true)
         );
         event.<RadioMenu, SonyRadioScreen>register(Radio.SONY_RADIO_MENU.get(), SonyRadioScreen::new);
+        event.<RadioMenu, SonyRadioScreen>register(Radio.DIGITRADIO_210_MENU.get(), SonyRadioScreen::new);
         event.<Dx3Menu, Dx3Screen>register(Radio.DX3_MENU.get(), Dx3Screen::new);
         event.<Dx3Menu, Dx3Screen>register(Radio.DX3_RECEIVER_MENU.get(), Dx3Screen::new);
         event.<Dx3Menu, TechnisatScreen>register(Radio.TECHNISAT_MENU.get(), TechnisatScreen::new);
         event.<Dx3Menu, TechnisatScreen>register(Radio.TECHNISAT_RECEIVER_MENU.get(), TechnisatScreen::new);
         event.<Dx3Menu, PureBugScreen>register(Radio.PURE_BUG_MENU.get(), PureBugScreen::new);
+        event.<Dx3Menu, PureBugScreen>register(Radio.PURE_EVOKE_MENU.get(), PureBugScreen::new);
         event.<SignalMeterMenu, SignalMeterScreen>register(Radio.SIGNAL_METER_MENU.get(), SignalMeterScreen::new);
         event.<SpectrumAnalyserMenu, SpectrumAnalyserScreen>register(Radio.SPECTRUM_ANALYSER_MENU.get(), SpectrumAnalyserScreen::new);
         event.<RegistryMenu, RegistryScreen>register(Radio.REGISTRY_MENU.get(), RegistryScreen::new);
@@ -145,11 +156,14 @@ public class RadioClient {
         Minecraft minecraft = Minecraft.getInstance();
         if (pinnedLevel != minecraft.level) {
             TechnisatPinnedState.clear();
+            Dx3PlayerState.clear();
+            releasePinnedArtwork(minecraft);
             NavigatorHudState.clear();
             SpectrumAnalyserState.clearClient();
             pinnedLevel = minecraft.level;
         }
         SpectrumAnalyserAudio.tick(minecraft);
+        SpectrumConstellation.update(SpectrumAnalyserState.freshClient());
         if (minecraft.isPaused()) {
             return;
         }
@@ -163,6 +177,7 @@ public class RadioClient {
         Player player = minecraft.player;
         int nextY = 8;
         if (player != null) {
+            nextY = renderSpectrumConstellationHud(event.getGuiGraphics(), minecraft, player, nextY);
             nextY = renderMeterHud(event.getGuiGraphics(), minecraft, player, nextY);
             nextY = renderNavigatorHud(event.getGuiGraphics(), minecraft, player, nextY);
             if (TechnisatPinnedState.hasPinned())
@@ -240,6 +255,15 @@ public class RadioClient {
         drawNavigatorHudLine(g, minecraft, x + 6, y + 20, width - 12, 1, first, state == null ? null : state.vor1());
         drawNavigatorHudLine(g, minecraft, x + 6, y + 36, width - 12, 2, second, state == null ? null : state.vor2());
         return y + 57 + 6;
+    }
+
+    private static int renderSpectrumConstellationHud(GuiGraphics g, Minecraft minecraft, Player player, int y) {
+        if (!SpectrumConstellation.pinned() || !SpectrumAnalyserState.hasAnalyser(player)) return y;
+        SyncSpectrumPayload sample = SpectrumAnalyserState.freshClient();
+        if (!SpectrumConstellation.supported(sample)) return y;
+        int width = Math.min(164, g.guiWidth() - 16);
+        SpectrumConstellation.render(g, minecraft, sample, g.guiWidth() - width - 8, y, width, 112);
+        return y + 118;
     }
     private static void drawNavigatorHudLine(GuiGraphics g, Minecraft minecraft, int x, int y, int width,
                                              int channel, int khz, SyncNavigatorHudPayload.Fix fix) {
@@ -343,37 +367,112 @@ public class RadioClient {
         return state == 2 ? "OK" : state == 1 ? "ERR" : "LOST";
     }
 
+    private static ResourceLocation pinnedArtworkTexture;
+    private static HudImage pinnedArtwork;
+    private static int artworkWidth, artworkHeight;
+    private static int hudTop = 0xDB142530, hudBottom = 0xDB142530, hudAccent = 0xFF70C2DC;
+
+    private static void releasePinnedArtwork(Minecraft minecraft) {
+        if (pinnedArtworkTexture != null) minecraft.getTextureManager().release(pinnedArtworkTexture);
+        pinnedArtworkTexture = null;
+        pinnedArtwork = null;
+        hudTop = hudBottom = 0xDB142530;
+        hudAccent = 0xFF70C2DC;
+    }
+
+    private static void preparePinnedArtwork(Minecraft minecraft, HudImage artwork) {
+        if (pinnedArtwork == artwork) return;
+        releasePinnedArtwork(minecraft);
+        pinnedArtwork = artwork;
+        if (artwork == null) return;
+        int[] pixels = artwork.pixels();
+        artworkWidth = artworkHeight = 64;
+        if (artwork.slideshow()) {
+            try {
+                var decoded = ImageIO.read(new ByteArrayInputStream(artwork.mot()));
+                if (decoded == null) return;
+                artworkWidth = decoded.getWidth();
+                artworkHeight = decoded.getHeight();
+                if (artworkWidth > 640 || artworkHeight > 480) return;
+                pixels = decoded.getRGB(0, 0, artworkWidth, artworkHeight, null, 0, artworkWidth);
+                hudTop = sampleHudColor(pixels, artworkWidth, artworkHeight, 0, artworkHeight / 2, 0xDB, 14, .26);
+                hudBottom = sampleHudColor(pixels, artworkWidth, artworkHeight, artworkHeight / 2,
+                        artworkHeight, 0xDB, 12, .23);
+                hudAccent = sampleHudColor(pixels, artworkWidth, artworkHeight, 0, artworkHeight, 0xFF, 102, .58);
+            } catch (IOException ignored) {
+                return;
+            }
+        }
+        if (pixels == null) return;
+        var image = new NativeImage(artworkWidth, artworkHeight, false);
+        for (int row = 0; row < artworkHeight; row++) {
+            for (int column = 0; column < artworkWidth; column++) {
+                int color = pixels[row * artworkWidth + column];
+                image.setPixelRGBA(column, row, (color & 0xFF00FF00)
+                        | (color & 0xFF0000) >>> 16 | (color & 0xFF) << 16);
+            }
+        }
+        pinnedArtworkTexture = minecraft.getTextureManager().register("dx3_pin_artwork", new DynamicTexture(image));
+    }
+
+    private static int sampleHudColor(int[] pixels, int width, int height, int fromY, int toY,
+                                      int alpha, int base, double blend) {
+        int red = 0, green = 0, blue = 0, count = 0;
+        for (int y = fromY; y < toY; y += Math.max(1, height / 16)) {
+            for (int x = 0; x < width; x += Math.max(1, width / 16)) {
+                int color = pixels[y * width + x];
+                red += (color >>> 16) & 255;
+                green += (color >>> 8) & 255;
+                blue += color & 255;
+                count++;
+            }
+        }
+        double weight = blend / Math.max(1, count);
+        return (alpha << 24) | ((base + (int) (red * weight)) << 16)
+                | ((base + (int) (green * weight)) << 8) | (base + (int) (blue * weight));
+    }
+
+    private static void drawPinnedArtwork(GuiGraphics graphics, int x, int y, int width, int height) {
+        float scale = Math.min((float) width / artworkWidth, (float) height / artworkHeight);
+        graphics.pose().pushPose();
+        graphics.pose().translate(x + (width - scale * artworkWidth) / 2,
+                y + (height - scale * artworkHeight) / 2, 0);
+        graphics.pose().scale(scale, scale, 1);
+        graphics.blit(pinnedArtworkTexture, 0, 0, 0, 0, artworkWidth, artworkHeight, artworkWidth, artworkHeight);
+        graphics.pose().popPose();
+    }
+
     private static void renderDx3Hud(GuiGraphics graphics, Minecraft minecraft, Player player, int y) {
         SyncDx3PlayerPayload info = Dx3PlayerState.getFresh();
         boolean dab = RadioItem.getMode(player) == RadioItem.MODE_DAB;
+        boolean fmPlus = RadioItem.getMode(player) == RadioItem.MODE_FM_PLUS;
         boolean active = info != null && info.active();
-        String mode = dab ? "DAB" : "FM";
+        String mode = fmPlus ? info != null && info.codec().startsWith("eFM+") ? "eFM+" : "FM+" : dab ? "DAB" : "FM";
         String name = active
                 ? !info.longPs().isBlank() ? info.longPs() : info.ps().isBlank() ? mode : info.ps()
-                : dab ? "DAB Unavailable" : "FM Signal Lost";
+                : dab || fmPlus ? mode + " Unavailable" : "FM Signal Lost";
         String radioText = active ? info.rt() : "";
         boolean hasTags = active && !info.title().isBlank() && !info.artist().isBlank();
-        int[] logo = dab && active ? Dx3PlayerState.getLogoPixels() : null;
+        var artwork = (dab || fmPlus) && active ? Dx3PlayerState.getArtwork() : null;
+        preparePinnedArtwork(minecraft, artwork);
+        boolean largeMot = artwork != null && artwork.slideshow() && graphics.guiWidth() >= 170;
+        boolean showArtwork = pinnedArtworkTexture != null;
         int width = Math.min(280, graphics.guiWidth() - 16);
         int height = 70;
         int x = graphics.guiWidth() - width - 8;
-        graphics.fill(x, y, x + width, y + height, 0xDB142530);
-        graphics.fill(x, y, x + width, y + 2, 0xFF70C2DC);
-        graphics.drawString(minecraft.font,
-                (RadioItem.isTechnisatSelected(player) ? "TechniSat  " : "DX3  ") + mode,
-                x + 7, y + 6, 0xFF70C2DC, false);
-        int textX = logo == null ? 7 : 46;
-        if (logo != null) {
-            graphics.fill(x + 6, y + 19, x + 41, y + 54, 0xFF405764);
-            for (int row = 0; row < 32; row++) {
-                for (int column = 0; column < 32; column++) {
-                    int color = logo[row * 32 + column];
-                    if ((color >>> 24) != 0) {
-                        graphics.fill(x + 8 + column, y + 21 + row,
-                                x + 9 + column, y + 22 + row, color);
-                    }
-                }
-            }
+        graphics.fillGradient(x, y, x + width, y + height, hudTop, hudBottom);
+        graphics.fill(x, y, x + width, y + 2, hudAccent);
+        String header = (RadioItem.isTechnisatSelected(player) ? "TechniSat  " : "DX3  ") + mode;
+        graphics.drawString(minecraft.font, minecraft.font.plainSubstrByWidth(header, Math.max(20, width - 122)),
+                x + 7, y + 6, hudAccent, false);
+        if (dab) Dx3SignalIndicator.draw(graphics, minecraft.font, info == null ? Double.NaN : info.snrDb(),
+                x + width - 49, y + 6);
+        int textX = !showArtwork ? 7 : largeMot ? 78 : 46;
+        if (showArtwork) {
+            if (largeMot) graphics.fill(x + 6, y + 18, x + 72, y + 68, 0x55405764);
+            else graphics.fill(x + 6, y + 19, x + 41, y + 54, 0x55405764);
+            drawPinnedArtwork(graphics, x + (largeMot ? 7 : 8), y + (largeMot ? 19 : 21),
+                    largeMot ? 64 : 32, largeMot ? 48 : 32);
         }
         graphics.drawString(minecraft.font, minecraft.font.plainSubstrByWidth(name, width - textX - 7),
                 x + textX, y + 20, 0xFFF0F5F8, false);
@@ -385,7 +484,7 @@ public class RadioClient {
                     minecraft.font.plainSubstrByWidth(info.artist(), width - textX - 7),
                     x + textX, y + 53, 0xFFA3BBC7, false);
         } else {
-            graphics.drawString(minecraft.font, dab ? "DLS" : "RT", x + textX, y + 34, 0xFF70C2DC, false);
+            graphics.drawString(minecraft.font, dab ? "DLS" : "RT", x + textX, y + 34, hudAccent, false);
             if (!radioText.isBlank()) {
                 var lines = minecraft.font.split(Component.literal(radioText), width - textX - 7);
                 for (int line = 0; line < Math.min(2, lines.size()); line++) {
@@ -400,7 +499,7 @@ public class RadioClient {
             int barHeight = 3 + bar * 2;
             graphics.fill(x + width - 43 + bar * 7, y + 17 - barHeight,
                     x + width - 39 + bar * 7, y + 17,
-                    active && bar < info.signalBars() ? 0xFF70C2DC : 0xFF405764);
+                    active && bar < info.signalBars() ? hudAccent : 0xFF405764);
         }
     }
 
@@ -420,7 +519,7 @@ public class RadioClient {
                 return true;
             }
             if (inventory.items.get(i).is(Radio.TECHNISAT_RADIO_ITEM.get())) return true;
-            if (inventory.items.get(i).is(Radio.SONY_RADIO_ITEM.get()) || inventory.items.get(i).is(Radio.BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (inventory.items.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
         }
         for (int i = 0; i < inventory.offhand.size(); i++) {
             if (inventory.offhand.get(i).is(Radio.RADIO_ITEM.get())) {
@@ -436,7 +535,7 @@ public class RadioClient {
                 return true;
             }
             if (inventory.offhand.get(i).is(Radio.TECHNISAT_RADIO_ITEM.get())) return true;
-            if (inventory.offhand.get(i).is(Radio.SONY_RADIO_ITEM.get()) || inventory.offhand.get(i).is(Radio.BLACK_SONY_RADIO_ITEM.get())) return true;
+            if (inventory.offhand.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
         }
         return false;
     }

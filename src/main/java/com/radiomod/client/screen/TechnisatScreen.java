@@ -43,9 +43,17 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
         inventoryLabelY = 1000;
     }
 
+    private final DabArtworkView dabArtwork = new DabArtworkView();
+
+    @Override public void removed() {
+        dabArtwork.close();
+        super.removed();
+    }
+
     @Override protected void init() {
         super.init();
         int x = leftPos, y = topPos;
+        addRenderableWidget(RadioVolumeSlider.dx3(x + 20, y + 224, 112, 18, menu));
         addRenderableWidget(Button.builder(Component.literal("MODE"), b -> {
             PacketDistributor.sendToServer(new TechnisatActionPayload(menu.containerId, 0));
             view = 0;
@@ -55,8 +63,11 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
         pinButton = addRenderableWidget(Button.builder(Component.literal("PIN"), b -> {
             if (menu.isReceiver() && menu.receiverPos() != null)
                 TechnisatPinnedState.toggle(menu.receiverPos());
-            else if (minecraft != null && minecraft.player != null)
-                RadioItem.setDx3Pinned(minecraft.player, !RadioItem.isDx3Pinned(minecraft.player));
+            else if (minecraft != null && minecraft.player != null && minecraft.gameMode != null) {
+                boolean pinned = !RadioItem.isDx3Pinned(minecraft.player);
+                RadioItem.setDx3Pinned(minecraft.player, pinned);
+                minecraft.gameMode.handleInventoryButtonClick(menu.containerId, Dx3Menu.pinHudButton(pinned));
+            }
         }).bounds(x + 389, y + 231, 58, 22).build());
         presetButton = addRenderableWidget(Button.builder(Component.literal("PRESET"), b -> {
             if (dab() || drm()) view = view == 1 ? 0 : 1;
@@ -71,9 +82,15 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
                 .bounds(x + 105, y + 272, 79, 20).build());
         scanButton = addRenderableWidget(Button.builder(Component.literal("FULL SCAN"), b -> fullScan())
                 .bounds(x + 20, y + 248, 100, 22).build());
+        addRenderableWidget(Button.builder(Component.literal("Settings"), b -> DabArtworkView.openSettings(this, menu))
+                .bounds(x + WIDTH - 95, y + 5, 65, 18).build());
         addRenderableWidget(Button.builder(Component.literal("X"), b -> onClose())
                 .bounds(x + WIDTH - 24, y + 5, 18, 18).build());
         updateControls();
+    }
+
+    private static String dabLabel(SyncDx3PlayerPayload info) {
+        return info.codec().startsWith("DAB+") ? "DAB+" : "DAB";
     }
 
     private boolean dab() {
@@ -168,6 +185,9 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
     }
 
     @Override public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0 && dab() && view == 0 && mouseX >= leftPos + 219 && mouseX < leftPos + 283
+                && mouseY >= topPos + 94 && mouseY < topPos + 158
+                && DabArtworkView.openSlideshow(this, menu)) return true;
         if (button == 0 && mouseX >= leftPos + 428 && mouseX < leftPos + 487
                 && mouseY >= topPos + 257 && mouseY < topPos + 296) {
             toggleMute(); return true;
@@ -221,7 +241,7 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
         }
         g.drawString(font, "TechniSat", 18, 286, TEXT, false);
         g.drawString(font, state != null && state.muted() ? "M" : "VOL", 446, 275, DIM, false);
-        g.drawString(font, state == null ? "RADIO" : state.dab() ? "DAB+" : state.drm() ? "DRM" : "FM", 216, 43, TEXT, false);
+        g.drawString(font, state == null ? "RADIO" : state.dab() ? dabLabel(info) : state.drm() ? "DRM" : "FM", 216, 43, TEXT, false);
         if (info.ct() && !info.time().isBlank()) g.drawString(font, info.time(), 406, 43, TEXT, false);
         if (state != null && !state.dab() && !state.drm() && info.rds())
             g.drawString(font, "RDS", 219, 202, TEXT, false);
@@ -304,11 +324,12 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
             int selected = selectedIndex();
             if (selected >= 0) logo = menu.getStations().get(selected).logoPixels();
         }
+        boolean showingArtwork = dab && dabArtwork.draw(g, menu, 219, 94, 64);
         if (state.drm() && !state.artworkUrl().isBlank())
             DrmImageCache.draw(g, state.artworkUrl(), 219, 94, 64);
-        else if (logo != null) drawLogo(g, logo, 219, 94, 64);
-        else {
-            g.drawCenteredString(font, dab ? "DAB+" : state.drm() ? "DRM" : "FM", 251, 120, BLUE);
+        else if (!showingArtwork && logo != null) drawLogo(g, logo, 219, 94, 64);
+        else if (!showingArtwork) {
+            g.drawCenteredString(font, dab ? dabLabel(info) : state.drm() ? "DRM" : "FM", 251, 120, BLUE);
             g.drawCenteredString(font, "◉", 251, 136, BLUE);
         }
         String subtitle = info.active() || cached ? shownRds.rt() : "";
@@ -326,6 +347,7 @@ public class TechnisatScreen extends AbstractContainerScreen<Dx3Menu> {
                     cached ? DIM : TEXT, false);
         }
         if (dab) {
+            g.drawString(font, DabArtworkView.cacheLabel(menu), 217, 190, DIM, false);
             int selected = selectedIndex();
             if (selected >= 0) {
                 Dx3Station station = menu.getStations().get(selected);

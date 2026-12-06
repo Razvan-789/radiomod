@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "radio:block/pure_evoke"
+    },
+    "facing=east": {
+      "model": "radio:block/pure_evoke",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "radio:block/pure_evoke",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "radio:block/pure_evoke",
+      "y": 270
+    }
+  }
+}

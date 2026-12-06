@@ -153,10 +153,10 @@ public final class SignalMath {
         }
         double transmitterHeightFactor = 1.0
                 + Mth.clamp((float) ((transmitterY - 64.0) / 160.0), -0.22f, 0.60f)
-                + Mth.clamp((float) ((transmitterY - 160.0) / 160.0), 0.0f, 0.30f);
+                + 0.30 * Mth.clamp((transmitterY - 160.0) / 160.0, 0.0, 1.0);
         double receiverHeightFactor = 1.0
                 + Mth.clamp((float) ((receiverY - 64.0) / 280.0), -0.15f, 0.35f)
-                + Mth.clamp((float) ((receiverY - 160.0) / 160.0), 0.0f, 0.25f);
+                + 0.25 * Mth.clamp((receiverY - 160.0) / 160.0, 0.0, 1.0);
         return baseRadius * transmitterHeightFactor * receiverHeightFactor;
     }
 
@@ -274,10 +274,20 @@ public final class SignalMath {
         return raw <= 0.0 ? raw : Math.min(53.0, raw * 0.53);
     }
 
+    /** Terrain reflections reduce analogue FM reception quality. */
+    public static double applyFmEnvironment(Level level, Vec3 receiver, double signalDbuv) {
+        ReceptionEnvironment.Sample site = ReceptionEnvironment.sample(level, receiver);
+        return signalDbuv - site.multipath() * 1.5;
+    }
+
+    public static final double MAX_DAB_SNR_DB = 35.0;
+
     public static double calculateDabSnrDb(double signalDbuv, double noiseFloorDbuv) {
-        // A digital receiver's reported SNR approaches a ceiling as the RF signal grows.
-        double raw = signalDbuv - noiseFloorDbuv;
-        return raw <= 0.0 ? raw : 35.0 * (1.0 - Math.exp(-raw / 25.0));
+        double margin = signalDbuv - noiseFloorDbuv;
+        if (margin <= 0.0) return margin;
+        if (margin <= 30.0) return margin * 0.5;
+        if (margin <= 50.0) return 15.0 + (margin - 30.0) * 0.25;
+        return Math.min(MAX_DAB_SNR_DB, 20.0 + (margin - 50.0) * 15.0 / 55.0);
     }
 
     private static double applyWeakSignalCurve(double signalDbuv) {

@@ -8,6 +8,8 @@ import com.radiomod.signal.SignalNetwork;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -60,7 +62,35 @@ public class DrmTransmitterBlockEntity extends BlockEntity {
     public String getTextMessage() { return textMessage; }
     public String getLic() { return lic; }
     @Nullable public BlockPos getAntennaPos() { return antennaPos; }
-    public void setAntennaPos(@Nullable BlockPos pos) { antennaPos = pos == null ? null : pos.immutable(); setChanged(); }
+    public void setAntennaPos(@Nullable BlockPos pos) {
+        BlockPos previous = antennaPos;
+        antennaPos = pos == null ? null : pos.immutable();
+        if (level instanceof ServerLevel serverLevel) {
+            if (inOtherChunk(previous) && (pos == null || ChunkPos.asLong(pos) != ChunkPos.asLong(previous)))
+                TransmitterChunkLoading.drmTicket(serverLevel, worldPosition, previous, false);
+            refreshBroadcastTickets(serverLevel);
+        }
+        setChanged();
+    }
+
+    private boolean inOtherChunk(@Nullable BlockPos pos) {
+        return pos != null && ChunkPos.asLong(pos) != ChunkPos.asLong(worldPosition);
+    }
+
+    private void refreshBroadcastTickets(ServerLevel level) {
+        level.getServer().executeIfPossible(() -> {
+            if (isRemoved() || level.getBlockEntity(worldPosition) != this) return;
+            TransmitterChunkLoading.drmTicket(level, worldPosition, worldPosition, true);
+            if (inOtherChunk(antennaPos)) TransmitterChunkLoading.drmTicket(level, worldPosition, antennaPos, true);
+        });
+    }
+
+    public void releaseBroadcastTickets() {
+        if (level instanceof ServerLevel serverLevel) {
+            TransmitterChunkLoading.drmTicket(serverLevel, worldPosition, worldPosition, false);
+            if (inOtherChunk(antennaPos)) TransmitterChunkLoading.drmTicket(serverLevel, worldPosition, antennaPos, false);
+        }
+    }
     public boolean hasAntennaConnected() {
         return antennaPos != null && level != null && level.getBlockEntity(antennaPos) instanceof AntennaBlockEntity antenna
                 && !(antenna instanceof LoopAntennaBlockEntity)
@@ -75,7 +105,7 @@ public class DrmTransmitterBlockEntity extends BlockEntity {
         return perFiveKhz[mode] * bandwidthKhz / 5;
     }
     public int getMp3BitrateKbps() {
-        return com.radiomod.server.ServerAudioProxy.dabMp3BitrateKbps(true, getOpusBitrateKbps());
+        return com.radiomod.server.ServerAudioProxy.opusEquivalentMp3BitrateKbps(getOpusBitrateKbps());
     }
     public double getMinimumSnrDb() { return new double[]{15, 12, 9, 6}[mode] + (bandwidthKhz == 20 ? 3 : bandwidthKhz == 5 ? -1 : 0); }
     public void setFrequencyKhz(int value) { frequencyKhz = DrmSignal.clampFrequency(value); setChanged(); }
@@ -106,10 +136,10 @@ public class DrmTransmitterBlockEntity extends BlockEntity {
 
     @Override public void onLoad() {
         super.onLoad();
-        if (level != null && !level.isClientSide()) {
-            SignalNetwork.registerTransmitter(level, worldPosition);
-            com.radiomod.signal.TransmitterSites.reconcile(level, worldPosition);
-            TransmitterChunkLoading.forceChunkForTransmitter(level, worldPosition);
+        if (level instanceof ServerLevel serverLevel) {
+            SignalNetwork.registerTransmitter(serverLevel, worldPosition);
+            com.radiomod.signal.TransmitterSites.reconcile(serverLevel, worldPosition);
+            refreshBroadcastTickets(serverLevel);
         }
     }
     @Override public void setRemoved() {
@@ -134,7 +164,10 @@ public class DrmTransmitterBlockEntity extends BlockEntity {
         mode = Math.max(0, Math.min(3, tag.getInt("Mode")));
         int savedBandwidth = tag.getInt("BandwidthKhz");
         bandwidthKhz = savedBandwidth == 5 || savedBandwidth == 20 ? savedBandwidth : 10;
-        setText("stream", tag.getString("StreamUrl")); setText("image", tag.getString("ImageUrl"));
+        String savedStream = tag.getString("StreamUrl").strip();
+        String savedImage = tag.getString("ImageUrl").strip();
+        streamUrl = allowedUrl(savedStream) ? limit(savedStream, 1024) : "";
+        imageUrl = allowedImageUrl(savedImage) ? limit(savedImage, 1024) : "";
         serviceLabel = limit(tag.getString("ServiceLabel"), 64);
         shortLabel = limit(tag.getString("ShortLabel"), 16);
         textMessage = limit(tag.getString("TextMessage"), 256);

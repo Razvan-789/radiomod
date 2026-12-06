@@ -10,7 +10,14 @@ import net.minecraft.resources.ResourceLocation;
 public record SyncDx3PlayerPayload(int containerId, boolean active, String ps, String longPs,
                                    String rt, int pty, int signalBars, boolean ct, String time,
                                    int bitrateKbps, String codec, boolean rds, String lic,
-                                   String title, String artist) implements CustomPacketPayload {
+                                   String title, String artist, double snrDb) implements CustomPacketPayload {
+    public SyncDx3PlayerPayload(int containerId, boolean active, String ps, String longPs,
+                                String rt, int pty, int signalBars, boolean ct, String time,
+                                int bitrateKbps, String codec, boolean rds, String lic, String title, String artist) {
+        this(containerId, active, ps, longPs, rt, pty, signalBars, ct, time, bitrateKbps, codec,
+                rds, lic, title, artist, Double.NaN);
+    }
+
     public SyncDx3PlayerPayload(int containerId, boolean active, String ps, String longPs,
                                 String rt, int pty, int signalBars, boolean ct, String time,
                                 int bitrateKbps, String codec, boolean rds, String lic) {
@@ -48,6 +55,7 @@ public record SyncDx3PlayerPayload(int containerId, boolean active, String ps, S
         writeString(buffer, payload.lic, 64);
         writeString(buffer, payload.title, 512);
         writeString(buffer, payload.artist, 512);
+        buffer.writeFloat((float) payload.snrDb);
     }
 
     private static SyncDx3PlayerPayload read(ByteBuf buffer) {
@@ -55,7 +63,7 @@ public record SyncDx3PlayerPayload(int containerId, boolean active, String ps, S
                 readString(buffer, 96), readString(buffer, 256), buffer.readUnsignedByte(),
                 buffer.readUnsignedByte(), buffer.readBoolean(), readString(buffer, 8),
                 buffer.readUnsignedShort(), readString(buffer, 40), buffer.readBoolean(), readString(buffer, 64),
-                readString(buffer, 512), readString(buffer, 512));
+                readString(buffer, 512), readString(buffer, 512), buffer.readFloat());
     }
 
     private static void writeString(ByteBuf buffer, String value, int maxBytes) {

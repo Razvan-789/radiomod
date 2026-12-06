@@ -3,18 +3,13 @@ package com.radiomod.blockentity;
 import com.radiomod.Radio;
 import com.radiomod.signal.DabServerNetwork;
 import com.radiomod.signal.DabErrorCorrection;
+import com.radiomod.signal.DabVersion;
 import com.radiomod.signal.SignalNetwork;
 import com.radiomod.server.TransmitterChunkLoading;
-import java.awt.Graphics2D;
-import java.awt.Image;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import javax.imageio.ImageIO;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -130,13 +125,15 @@ public class DabServerBlockEntity extends BlockEntity {
             return;
         }
         String sid = generateUniqueSid(ensemble);
-        int available = getMuxCapacityKbps(ensembleIndex) - getMuxUsedKbps(ensembleIndex);
+        DabErrorCorrection protection = getMuxErrorCorrection(ensembleIndex);
+        int available = (MUX_CAPACITY_UNITS - muxUnits(ensembleIndex)) / protection.capacityUnits(8) * 8;
         int initialBitrate = Math.min(128, available) / 8 * 8;
         if (initialBitrate < 8) {
             return;
         }
         ensemble.stations().add(new DabStationDefinition(sid, "Station " + (ensemble.stations().size() + 1),
-                "", false, "", "", new byte[0], "", initialBitrate, 0));
+                "", false, "", "", new byte[0], "", initialBitrate, 0, "", false,
+                defaultVersion(ensembleIndex), protection, 0, "", false, false, false, ""));
         setChanged();
     }
 
@@ -168,11 +165,64 @@ public class DabServerBlockEntity extends BlockEntity {
         return ensembles.get(ensembleIndex).stations().size();
     }
 
-    public int getMuxUsedKbps(int ensembleIndex) {
-        if (ensembleIndex < 0 || ensembleIndex >= ensembles.size()) {
-            return 0;
+    private int units(int mux, DabStationDefinition station, int bitrate) {
+        var correction = station.protection() == null ? getMuxErrorCorrection(mux) : station.protection();
+        return correction.capacityUnits(bitrate);
+    }
+
+    public static final int MUX_CAPACITY_UNITS = 864;
+
+    private int muxUnits(int mux) {
+        return ensembles.get(mux).capacityUnits(getMuxErrorCorrection(mux));
+    }
+
+    public boolean configureSpi(int mux, int rate, DabErrorCorrection protection) {
+        if (rate != 0 && rate != 32 && rate != 64 && rate != 128) return false;
+        var ensemble = ensembles.get(mux);
+        if (muxUnits(mux) - ensemble.spiProtection.capacityUnits(ensemble.spiRate)
+                + protection.capacityUnits(rate) > MUX_CAPACITY_UNITS) return false;
+        ensemble.spiRate = rate;
+        ensemble.spiProtection = protection;
+        setChanged();
+        return true;
+    }
+
+    public boolean configureService(int mux, int index, DabVersion version, DabErrorCorrection protection,
+                                    int pad, String logo, boolean hd, boolean coverArt, boolean motDisabled, String motLogo) {
+        if (pad != 0 && pad != 8 && pad != 12 && pad != 18 && pad != 24) return false;
+        if (index < 0 || index >= getStationCount(mux)) return false;
+        var old = getStation(mux, index);
+        DabVersion currentVersion = old.version() == null ? defaultVersion(mux) : old.version();
+        DabErrorCorrection currentProtection = old.protection() == null ? getMuxErrorCorrection(mux) : old.protection();
+        if (version != currentVersion && old.bitrateKbps() > (version == DabVersion.DAB_PLUS ? 192 : 384))
+            return false;
+        if (!motDisabled && pad >= old.bitrateKbps() && (old.motDisabled() || pad != old.padKbps())) return false;
+        if (protection != currentProtection && muxUnits(mux) - currentProtection.capacityUnits(old.bitrateKbps())
+                + protection.capacityUnits(old.bitrateKbps()) > MUX_CAPACITY_UNITS) return false;
+        // An artwork edit must preserve inherited encoding settings on legacy services.
+        DabVersion savedVersion = version == currentVersion ? old.version() : version;
+        DabErrorCorrection savedProtection = protection == currentProtection ? old.protection() : protection;
+        ensembles.get(mux).stations().set(index, new DabStationDefinition(old.sid(), old.label(),
+                old.dlsText(), old.dlsUrlMode(), old.dlsUrl(), old.motUrl(), old.motPng(),
+                old.streamUrl(), old.bitrateKbps(), old.pty(), old.lic(), old.dlsPlus(),
+                savedVersion, savedProtection, pad, sanitizeUrl(logo, 256), hd, coverArt, motDisabled, sanitizeUrl(motLogo, 256)));
+        setChanged();
+        return true;
+    }
+
+    public int getMuxUsedUnits(int ensembleIndex) {
+        return ensembleIndex < 0 || ensembleIndex >= ensembles.size() ? 0 : muxUnits(ensembleIndex);
+    }
+
+    public DabVersion defaultVersion(int ensembleIndex) {
+        if (level != null && ensembleIndex >= 0 && ensembleIndex < ensembles.size()) {
+            var ensemble = ensembles.get(ensembleIndex);
+            for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
+                if (level.getBlockEntity(pos) instanceof DabTransmitterBlockEntity transmitter
+                        && transmitter.resolveLinkedMux() == ensemble) return transmitter.getDabVersion();
+            }
         }
-        return ensembles.get(ensembleIndex).stations().stream().mapToInt(DabStationDefinition::bitrateKbps).sum();
+        return DabVersion.DAB_PLUS;
     }
 
     public DabErrorCorrection getMuxErrorCorrection(int ensembleIndex) {
@@ -193,10 +243,6 @@ public class DabServerBlockEntity extends BlockEntity {
             }
         }
         return strictest;
-    }
-
-    public int getMuxCapacityKbps(int ensembleIndex) {
-        return getMuxErrorCorrection(ensembleIndex).getMuxCapacityKbps();
     }
 
     public boolean updateStation(
@@ -246,15 +292,18 @@ public class DabServerBlockEntity extends BlockEntity {
         String sanitizedDlsUrl = sanitizeUrl(dlsUrl, 256);
         String sanitizedMotUrl = sanitizeUrl(motUrl, 256);
         String sanitizedStreamUrl = sanitizeUrl(streamUrl, 256);
-        int sanitizedBitrateKbps = Math.max(8, Math.min(512, bitrateKbps));
+        int maxBitrate = current.version() == DabVersion.DAB_PLUS ? 192 : 384;
+        if (bitrateKbps < 8 || bitrateKbps > maxBitrate && bitrateKbps != current.bitrateKbps()) return false;
+        int sanitizedBitrateKbps = bitrateKbps;
         if (sanitizedBitrateKbps % 8 != 0 || pty < 0 || pty > 31
-                || getMuxUsedKbps(ensembleIndex) - current.bitrateKbps() + sanitizedBitrateKbps
-                > getMuxCapacityKbps(ensembleIndex)) {
+                || !current.motDisabled() && current.padKbps() >= sanitizedBitrateKbps
+                || muxUnits(ensembleIndex) - units(ensembleIndex, current, current.bitrateKbps())
+                        + units(ensembleIndex, current, sanitizedBitrateKbps) > MUX_CAPACITY_UNITS) {
             return false;
         }
         byte[] motPng = current.motPng();
         if (!sanitizedMotUrl.equals(current.motUrl())) {
-            motPng = fetchAndResizeMotPng(sanitizedMotUrl);
+            motPng = new byte[0];
         }
         stations.set(
                 stationIndex,
@@ -268,7 +317,8 @@ public class DabServerBlockEntity extends BlockEntity {
                         motPng,
                         sanitizedStreamUrl,
                         sanitizedBitrateKbps,
-                        Math.max(0, Math.min(31, pty)), sanitizeLic(lic), dlsPlus
+                        Math.max(0, Math.min(31, pty)), sanitizeLic(lic), dlsPlus, current.version(), current.protection(),
+                        current.padKbps(), current.logoUrl(), current.hdMot(), current.coverArt(), current.motDisabled(), current.motLogoUrl()
                 )
         );
         setChanged();
@@ -337,6 +387,8 @@ public class DabServerBlockEntity extends BlockEntity {
             CompoundTag ensembleTag = new CompoundTag();
             ensembleTag.putString(KEY_NAME, sanitizeEnsembleName(ensemble.name()));
             ensembleTag.putString(KEY_MUX_ID, ensemble.id().toString());
+            ensembleTag.putInt("SpiRate", ensemble.spiRate);
+            ensembleTag.putString("SpiProtection", ensemble.spiProtection.name());
             ListTag stationTags = new ListTag();
             for (DabStationDefinition station : ensemble.stations()) {
                 CompoundTag stationTag = new CompoundTag();
@@ -352,6 +404,14 @@ public class DabServerBlockEntity extends BlockEntity {
                 stationTag.putInt(KEY_PTY, station.pty());
                 stationTag.putString(KEY_LIC, station.lic());
                 stationTag.putBoolean(KEY_DLS_PLUS, station.dlsPlus());
+                if (station.version() != null) stationTag.putString("ServiceVersion", station.version().name());
+                if (station.protection() != null) stationTag.putString("ServiceProtection", station.protection().name());
+                stationTag.putInt("Pad", station.padKbps());
+                stationTag.putString("LogoUrl", station.logoUrl());
+                stationTag.putBoolean("HdMot", station.hdMot());
+                stationTag.putBoolean("CoverArt", station.coverArt());
+                stationTag.putBoolean("MotDisabled", station.motDisabled());
+                stationTag.putString("MotLogoUrl", station.motLogoUrl());
                 stationTags.add(stationTag);
             }
             ensembleTag.put(KEY_STATIONS, stationTags);
@@ -376,6 +436,10 @@ public class DabServerBlockEntity extends BlockEntity {
                         .getBytes(StandardCharsets.UTF_8));
             }
             DabEnsembleDefinition ensemble = new DabEnsembleDefinition(name, id);
+            int spiRate = ensembleTag.getInt("SpiRate");
+            ensemble.spiRate = spiRate == 32 || spiRate == 64 || spiRate == 128 ? spiRate : 0;
+            var spiProtection = enumOrNull(DabErrorCorrection.class, ensembleTag.getString("SpiProtection"));
+            if (spiProtection != null) ensemble.spiProtection = spiProtection;
             ListTag stationTags = ensembleTag.getList(KEY_STATIONS, Tag.TAG_COMPOUND);
             for (int j = 0; j < stationTags.size() && ensemble.stations().size() < MAX_STATIONS_PER_ENSEMBLE; j++) {
                 CompoundTag stationTag = stationTags.getCompound(j);
@@ -392,7 +456,15 @@ public class DabServerBlockEntity extends BlockEntity {
                                 Math.max(8, Math.min(512, stationTag.getInt(KEY_BITRATE_KBPS))),
                                 Math.max(0, Math.min(31, stationTag.getInt(KEY_PTY))),
                                 sanitizeLic(stationTag.getString(KEY_LIC)),
-                                stationTag.getBoolean(KEY_DLS_PLUS)
+                                stationTag.getBoolean(KEY_DLS_PLUS),
+                                enumOrNull(DabVersion.class, stationTag.getString("ServiceVersion")),
+                                enumOrNull(DabErrorCorrection.class, stationTag.getString("ServiceProtection")),
+                                stationTag.contains("Pad") ? Math.clamp(stationTag.getInt("Pad"), 0, 24)
+                                        : !stationTag.getString(KEY_MOT_URL).isBlank()
+                                                && stationTag.getInt(KEY_BITRATE_KBPS) > 8 ? 8 : 0,
+                                sanitizeUrl(stationTag.contains("LogoUrl") ? stationTag.getString("LogoUrl")
+                                        : stationTag.getString(KEY_MOT_URL), 256),
+                                stationTag.getBoolean("HdMot"), stationTag.getBoolean("CoverArt"), stationTag.getBoolean("MotDisabled"), sanitizeUrl(stationTag.getString("MotLogoUrl"), 256)
                         )
                 );
             }
@@ -488,34 +560,6 @@ public class DabServerBlockEntity extends BlockEntity {
         return trimmed;
     }
 
-    private static byte[] fetchAndResizeMotPng(String url) {
-        if (url.isBlank()) {
-            return new byte[0];
-        }
-        try {
-            URI uri = URI.create(url);
-            String scheme = uri.getScheme();
-            if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
-                return new byte[0];
-            }
-            BufferedImage source = ImageIO.read(uri.toURL());
-            if (source == null) {
-                return new byte[0];
-            }
-            Image scaled = source.getScaledInstance(256, 256, Image.SCALE_SMOOTH);
-            BufferedImage out = new BufferedImage(256, 256, BufferedImage.TYPE_INT_ARGB);
-            Graphics2D graphics = out.createGraphics();
-            graphics.drawImage(scaled, 0, 0, null);
-            graphics.dispose();
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            ImageIO.write(out, "png", bytes);
-            return bytes.toByteArray();
-        } catch (Exception ex) {
-            Radio.LOGGER.warn("Failed to fetch/resize DAB MOT image from {}: {}", url, ex.getMessage());
-            return new byte[0];
-        }
-    }
-
     private static String generateUniqueSid(DabEnsembleDefinition ensemble) {
         int seed = ensemble.stations().size() + 1;
         while (seed <= 0xFFFF) {
@@ -538,7 +582,23 @@ public class DabServerBlockEntity extends BlockEntity {
         return "FFFF";
     }
 
+    private static <E extends Enum<E>> E enumOrNull(Class<E> type, String value) {
+        try { return Enum.valueOf(type, value); }
+        catch (IllegalArgumentException ignored) { return null; }
+    }
+
     public static final class DabEnsembleDefinition {
+        private int spiRate;
+        private DabErrorCorrection spiProtection = DabErrorCorrection.EEP_3A;
+        public int capacityUnits(DabErrorCorrection fallback) {
+            return spiProtection.capacityUnits(spiRate) + stations.stream().mapToInt(station ->
+                    (station.protection() == null ? fallback : station.protection())
+                            .capacityUnits(station.bitrateKbps())).sum();
+        }
+
+        public int spiRate() { return spiRate; }
+        public DabErrorCorrection spiProtection() { return spiProtection; }
+
         private final UUID id;
         private String name;
         private final List<DabStationDefinition> stations = new ArrayList<>();
@@ -581,8 +641,34 @@ public class DabServerBlockEntity extends BlockEntity {
             int bitrateKbps,
             int pty,
             String lic,
-            boolean dlsPlus
+            boolean dlsPlus, DabVersion version, DabErrorCorrection protection,
+            int padKbps, String logoUrl, boolean hdMot, boolean coverArt, boolean motDisabled, String motLogoUrl
     ) {
+        public DabVersion version(DabTransmitterBlockEntity tx) { return version == null ? tx.getDabVersion() : version; }
+        public DabErrorCorrection protection(DabTransmitterBlockEntity tx) { return protection == null ? tx.getErrorCorrection() : protection; }
+        public int effectivePadKbps() {
+            return motDisabled ? 0 : Math.min(padKbps, Math.max(0, bitrateKbps - 8));
+        }
+
+        public int overheadKbps(DabTransmitterBlockEntity tx) {
+            // Reserve part of the service for framing and error detection before encoding audio.
+            double fraction = version(tx) == DabVersion.DAB_PLUS ? 0.092 : 0.02;
+            return Math.min((int) Math.round(bitrateKbps * fraction),
+                    Math.max(0, bitrateKbps - effectivePadKbps() - 8));
+        }
+
+        public int audioKbps(DabTransmitterBlockEntity tx) {
+            return Math.max(8, bitrateKbps - effectivePadKbps() - overheadKbps(tx));
+        }
+        public boolean broadcastsMot() {
+            return !motDisabled && padKbps > 0 && (coverArt || !motUrl.isBlank());
+        }
+        public DabStationDefinition(String sid, String label, String dlsText, boolean dlsUrlMode,
+                String dlsUrl, String motUrl, byte[] motPng, String streamUrl, int bitrateKbps, int pty,
+                String lic, boolean dlsPlus) {
+            this(sid, label, dlsText, dlsUrlMode, dlsUrl, motUrl, motPng, streamUrl, bitrateKbps, pty,
+                    lic, dlsPlus, null, null, 0, "", false, false, false, "");
+        }
         public DabStationDefinition(String sid, String label, String dlsText, boolean dlsUrlMode,
                 String dlsUrl, String motUrl, byte[] motPng, String streamUrl, int bitrateKbps, int pty) {
             this(sid, label, dlsText, dlsUrlMode, dlsUrl, motUrl, motPng, streamUrl, bitrateKbps, pty, "", false);

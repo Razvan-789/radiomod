@@ -63,6 +63,13 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
     private final TextSlots[] presetLabels = {
             new TextSlots(52), new TextSlots(52), new TextSlots(52)
     };
+    private final TextSlots plusConfig = new TextSlots(26000);
+    public com.radiomod.signal.FmPlusConfig fmPlus() {
+        var config = new com.radiomod.signal.FmPlusConfig();
+        try { config.load(net.minecraft.nbt.TagParser.parseTag(plusConfig.get())); }
+        catch (Exception ignored) { }
+        return config;
+    }
 
     public TransmitterMenu(int containerId, Inventory inventory) {
         this(containerId, inventory, null);
@@ -187,6 +194,7 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         presetMaskSlot.set(TransmitterPresets.occupiedMask(owner, "fm"));
         syncPresetLabels();
         if (blockEntity != null) {
+            plusConfig.set(blockEntity.fmPlus.save().toString());
             frequencyKhzSlot.set(SignalMath.clampFmFrequencyKhz(blockEntity.getFrequencyKhz()));
             powerWSlot.set(SignalMath.clampPowerW(blockEntity.getPowerW()));
             antennaConnectedSlot.set(blockEntity.hasAntennaConnected() ? 1 : 0);
@@ -312,6 +320,10 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         if (blockEntity == null) {
             return;
         }
+        if ("plus_sync_network".equals(action)) {
+            syncFmPlusNetwork();
+            return;
+        }
         if ("sync_af_network".equals(action)) {
             syncAfNetwork(value);
             return;
@@ -358,6 +370,29 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         player.displayClientMessage(Component.literal("Synced " + frequencies.size() + " AF frequencies to "
                 + network.size() + " FM transmitters with PI " + pi.toUpperCase(java.util.Locale.ROOT) + "."
                 + (af.length() > AF_PREVIEW_MAX ? " The editor shows the first 1024 characters." : "")), false);
+    }
+
+    private void syncFmPlusNetwork() {
+        if (!(owner instanceof ServerPlayer player) || blockEntity == null || !blockEntity.fmPlus.enabled) return;
+        String pi = blockEntity.getRdsPi();
+        if (!pi.matches("(?i)[0-9a-f]{4}")) {
+            player.displayClientMessage(Component.literal("Set a valid four-digit PI code first."), false);
+            return;
+        }
+        int count = 0;
+        for (ServerLevel level : player.getServer().getAllLevels()) {
+            for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
+                if (!level.hasChunkAt(pos)) continue;
+                if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity target
+                        && target != blockEntity && pi.equalsIgnoreCase(target.getRdsPi())) {
+                    target.copyFmPlusFrom(blockEntity);
+                    count++;
+                }
+            }
+        }
+        player.displayClientMessage(Component.literal("Copied FM+ settings and services to " + count
+                + " loaded transmitters with PI " + pi.toUpperCase(java.util.Locale.ROOT) + "."), false);
+        broadcastChanges();
     }
 
     private void syncStreamNetwork() {

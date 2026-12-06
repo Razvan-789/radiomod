@@ -1,5 +1,6 @@
 package com.radiomod.client.screen;
 
+import com.radiomod.Radio;
 import com.radiomod.item.RadioItem;
 import com.radiomod.menu.RadioMenu;
 import com.radiomod.signal.DabChannel;
@@ -17,9 +18,11 @@ public class SonyRadioScreen extends AbstractContainerScreen<RadioMenu> {
     private int listScroll;
     private Button modeButton;
     private Button muteButton;
+    private final boolean digitRadio;
 
     public SonyRadioScreen(RadioMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
+        digitRadio = menu.getType() == Radio.DIGITRADIO_210_MENU.get();
         imageWidth = WIDTH;
         imageHeight = HEIGHT;
         inventoryLabelY = 1000;
@@ -27,6 +30,7 @@ public class SonyRadioScreen extends AbstractContainerScreen<RadioMenu> {
 
     @Override protected void init() {
         super.init();
+        addRenderableWidget(RadioVolumeSlider.portable(leftPos + 258, topPos + 219, 126, 16));
         int x = leftPos, y = topPos;
         addRenderableWidget(Button.builder(Component.literal("MENU"), b -> view = dab() ? 2 : view == 1 ? 0 : 1)
                 .bounds(x + 258, y + 174, 57, 18).build());
@@ -143,7 +147,7 @@ public class SonyRadioScreen extends AbstractContainerScreen<RadioMenu> {
 
     @Override protected void renderBg(GuiGraphics g, float tick, int mouseX, int mouseY) {
         int x = leftPos, y = topPos;
-        boolean black = menu.isBlackSonyStyle();
+        boolean black = digitRadio || menu.isBlackSonyStyle();
         int edge = black ? 0xFF090B0E : 0xFFBFC4C8;
         int frame = black ? 0xFF24292F : 0xFFF0F1F0;
         int grille = black ? 0xFF111519 : 0xFFD6D9DA;
@@ -160,20 +164,21 @@ public class SonyRadioScreen extends AbstractContainerScreen<RadioMenu> {
             }
         }
         g.fill(x + 254, y + 37, x + 456, y + 159, black ? 0xFF080B10 : 0xFFA1A8AD);
-        g.fill(x + 258, y + 41, x + 452, y + 155, black ? 0xFF182A36 : 0xFFC8E5F4);
-        g.fill(x + 260, y + 43, x + 450, y + 153, black ? 0xFF203849 : 0xFFD5EEFC);
-        g.fill(x + 260, y + 68, x + 450, y + 69, black ? 0xFF54778A : 0xFF8CB4C8);
+        g.fill(x + 258, y + 41, x + 452, y + 155, digitRadio ? 0xFF948CAC : black ? 0xFF182A36 : 0xFFC8E5F4);
+        g.fill(x + 260, y + 43, x + 450, y + 153, digitRadio ? 0xFFD8D0EA : black ? 0xFF203849 : 0xFFD5EEFC);
+        g.fill(x + 260, y + 68, x + 450, y + 69, digitRadio ? 0xFF9A8EB3 : black ? 0xFF54778A : 0xFF8CB4C8);
+        if (digitRadio) g.fill(x + 260, y + 221, x + 452, y + 223, 0xFF82788F);
     }
 
     @Override protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
-        boolean black = menu.isBlackSonyStyle();
+        boolean black = digitRadio || menu.isBlackSonyStyle();
         int caseText = black ? 0xFFD6DADE : 0xFF737A7E;
-        int lcdText = black ? 0xFFD1EDFA : 0xFF1C3A4D;
-        int lcdDim = black ? 0xFF88AABA : 0xFF52788D;
-        g.drawString(font, "SONY", 260, 16, caseText, false);
-        g.drawString(font, "XDR-S41D", 315, 17, caseText, false);
+        int lcdText = digitRadio ? 0xFF352053 : black ? 0xFFD1EDFA : 0xFF1C3A4D;
+        int lcdDim = digitRadio ? 0xFF66537E : black ? 0xFF88AABA : 0xFF52788D;
+        g.drawString(font, digitRadio ? "TechniSat" : "SONY", 260, 16, caseText, false);
+        g.drawString(font, digitRadio ? "DIGITRADIO 210" : "XDR-S41D", digitRadio ? 325 : 315, 17, caseText, false);
         g.drawString(font, "DAB   DAB+   RDS", 259, 240, caseText, false);
-        g.drawString(font, dab() ? "DAB+  " + menu.getDabChannelLabel() : "FM", 265, 49, lcdText, false);
+        g.drawString(font, dab() ? (digitRadio ? "DAB  " : "DAB+  ") + menu.getDabChannelLabel() : "FM", 265, 49, lcdText, false);
         if (minecraft != null && minecraft.level != null
                 && (dab() ? menu.getDabMscState() > 0 : menu.isRdsCtEnabled())) {
             long day = Math.floorMod(minecraft.level.getDayTime(), 24000L);
@@ -205,7 +210,7 @@ public class SonyRadioScreen extends AbstractContainerScreen<RadioMenu> {
                     var station = menu.getSonyStations().get(index);
                     int y = 76 + row * 20;
                     if (index == selectedIndex()) g.fill(263, y - 2, 446, y + 16,
-                            black ? 0xFF365A6B : 0xFFA4CDDE);
+                            digitRadio ? 0xFFBEB2D5 : black ? 0xFF365A6B : 0xFFA4CDDE);
                     g.drawString(font, font.plainSubstrByWidth(station.label(), 135), 266, y, lcdText, false);
                     g.drawString(font, DabChannel.byIndex(station.channelIndex()).label(), 418, y, lcdDim, false);
                 }

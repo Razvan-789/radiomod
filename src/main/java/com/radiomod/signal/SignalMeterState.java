@@ -72,10 +72,12 @@ public final class SignalMeterState {
                     Vec3.atCenterOf(pos), receiver, overhead, player.isUnderWater())
                     + transmitter.antennaGainToward(receiver);
             signal = MeteorScatter.signal(player.level(), transmitter, receiver, frequency, signal, player.isUnderWater());
+            signal = SignalMath.applyFmEnvironment(player.level(), receiver, signal);
             if (signal > bestSignal) { bestSignal = signal; best = transmitter; bestPos = pos; }
         }
         boolean active = best != null && bestSignal >= -5;
-        double snr = active ? SignalMath.calculateSnrDb(bestSignal, SignalMath.calculateNoiseFloorDbuv(receiver)) : 0;
+        double snr = active ? FmSidebandInterference.analogueSnr(player.level(), receiver,
+                player.isUnderWater(), best, frequency, 180, bestSignal, SignalMath.calculateNoiseFloorDbuv(receiver)) : 0;
         int ber = active && best.isRdsEnabled() ? ber(bestSignal, snr) : 100;
         String source = bestPos == null ? "" : frequency + ":" + bestPos.asLong();
         if (!active) source = "";
@@ -110,7 +112,7 @@ public final class SignalMeterState {
         double snr = active ? best.snrDb() : 0;
         DabErrorCorrection ec = active ? best.transmitter().getErrorCorrection() : null;
         int fic = state(signal, snr, ec, 0);
-        int msc = state(signal, snr, ec, 0.8);
+        int msc = state(signal, snr, ec, 0);
         int fs = state(signal, snr, ec, -0.5);
         List<String> stations = new ArrayList<>();
         if (active && fic > 0) {

@@ -20,7 +20,10 @@ public class DrmRadioScreen extends AbstractContainerScreen<DrmRadioMenu> {
     }
     @Override protected void init() {
         imageWidth = Math.min(390, Math.max(310, width - 12));
-        super.init(); int x = leftPos, y = topPos;
+        super.init();
+        addRenderableWidget(RadioVolumeSlider.speaker(leftPos + 17, topPos + 261, 120, 16,
+                menu::getVolume, menu.containerId, DrmRadioMenu.VOLUME_BUTTON));
+        int x = leftPos, y = topPos;
         addRenderableWidget(Button.builder(Component.literal("X"), b -> onClose()).bounds(x + imageWidth - 30, y + 8, 18, 18).build());
         frequency = new EditBox(font, x + 104, y + 45, imageWidth - 230, 18, Component.literal("Frequency in kHz"));
         frequency.setMaxLength(5); frequency.setFilter(v -> v.matches("[0-9]{0,5}"));

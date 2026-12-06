@@ -1,5 +1,6 @@
 package com.radiomod.client.screen;
 
+import com.radiomod.Radio;
 import com.radiomod.menu.Dx3Menu;
 import com.radiomod.network.Dx3Station;
 import com.radiomod.network.RequestDx3CatalogPayload;
@@ -20,7 +21,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 /** Pure The Bug: DAB-only tabletop front panel. */
 public class PureBugScreen extends AbstractContainerScreen<Dx3Menu> {
     private static final int WIDTH = 500, HEIGHT = 300;
-    private static final int LCD = 0xFF0C142C, INK = 0xFFD9E6FF, DIM = 0xFF9AADD1;
+    private final int LCD, INK, DIM;
+    private final boolean evoke;
     private int view; // 0 programme, 1 saved list, 2 scan
     private int scroll;
     private int cursor;
@@ -28,6 +30,10 @@ public class PureBugScreen extends AbstractContainerScreen<Dx3Menu> {
 
     public PureBugScreen(Dx3Menu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
+        evoke = menu.getType() == Radio.PURE_EVOKE_MENU.get();
+        LCD = evoke ? 0xFFA7BD77 : 0xFF0C142C;
+        INK = evoke ? 0xFF25391D : 0xFFD9E6FF;
+        DIM = evoke ? 0xFF475D34 : 0xFF9AADD1;
         imageWidth = WIDTH;
         imageHeight = HEIGHT;
         inventoryLabelY = 1000;
@@ -35,6 +41,7 @@ public class PureBugScreen extends AbstractContainerScreen<Dx3Menu> {
 
     @Override protected void init() {
         super.init();
+        addRenderableWidget(RadioVolumeSlider.dx3(leftPos + 196, topPos + 266, 108, 16, menu));
         int x = leftPos, y = topPos;
         addRenderableWidget(Button.builder(Component.literal("SCAN"), b -> scan())
                 .bounds(x + 174, y + 242, 48, 18).build());
@@ -110,6 +117,22 @@ public class PureBugScreen extends AbstractContainerScreen<Dx3Menu> {
 
     @Override protected void renderBg(GuiGraphics g, float tick, int mouseX, int mouseY) {
         int x = leftPos, y = topPos;
+        if (evoke) {
+            g.fill(x, y, x + WIDTH, y + HEIGHT, 0xFF715039);
+            g.fill(x + 4, y + 4, x + WIDTH - 4, y + HEIGHT - 4, 0xFFD0AA76);
+            for (int line = 8; line < HEIGHT - 5; line += 5)
+                g.fill(x + 5, y + line, x + WIDTH - 5, y + line + 1, 0x22845533);
+            g.fill(x + 15, y + 31, x + WIDTH - 15, y + HEIGHT - 16, 0xFFC0C6C4);
+            g.fill(x + 131, y + 44, x + 369, y + 152, 0xFF5C675B);
+            g.fill(x + 136, y + 49, x + 364, y + 147, LCD);
+            for (int sx : new int[]{23, 375}) {
+                g.fill(x + sx, y + 48, x + sx + 102, y + 261, 0xFF899491);
+                for (int row = 56; row < 254; row += 6)
+                    for (int col = sx + 6 + (row % 4); col < sx + 96; col += 6)
+                        g.fill(x + col, y + row, x + col + 2, y + row + 2, 0xFF505D5A);
+            }
+            return;
+        }
         g.fill(x, y, x + WIDTH, y + HEIGHT, 0xFF15181D);
         ellipse(g, x + 250, y + 218, 238, 69, 0xFFCAD0D4);
         ellipse(g, x + 250, y + 208, 232, 62, 0xFFF3F4F3);
@@ -132,8 +155,8 @@ public class PureBugScreen extends AbstractContainerScreen<Dx3Menu> {
     @Override protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
         SyncTechnisatStatusPayload status = menu.getTechnisatStatus();
         SyncDx3PlayerPayload info = menu.getPlayerInfo();
-        g.drawCenteredString(font, "PURE", 250, 155, 0xFF1D252B);
-        g.drawString(font, "the bug", 312, 268, 0xFF313B42, false);
+        g.drawCenteredString(font, evoke ? "PURE EVOKE-1" : "PURE", 250, 155, 0xFF1D252B);
+        if (!evoke) g.drawString(font, "the bug", 312, 268, 0xFF313B42, false);
         g.drawString(font, "DAB Digital Radio", 142, 55, INK, false);
         long day = minecraft != null && minecraft.level != null
                 ? Math.floorMod(minecraft.level.getDayTime(), 24000L) : 0;
@@ -176,7 +199,7 @@ public class PureBugScreen extends AbstractContainerScreen<Dx3Menu> {
             scroll = Math.min(scroll, Math.max(0, stations.size() - 3));
             for (int row = 0; row < 3 && scroll + row < stations.size(); row++) {
                 int index = scroll + row, yy = 74 + row * 22;
-                if (index == cursor) g.fill(142, yy - 3, 358, yy + 14, 0xFF30456D);
+                if (index == cursor) g.fill(142, yy - 3, 358, yy + 14, evoke ? 0xFF91AB62 : 0xFF30456D);
                 Dx3Station station = stations.get(index);
                 g.drawString(font, font.plainSubstrByWidth(station.label(), 166), 146, yy, INK, false);
                 g.drawString(font, DabChannel.byIndex(station.tuning()).label(), 330, yy, DIM, false);

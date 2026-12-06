@@ -18,9 +18,9 @@ public record SyncWebTabletPayload(int containerId, boolean localConfig, List<En
                                    boolean identified, String stationName,
                                    int txX, int txY, int txZ, int powerW, int bearing, int distance,
                                    int[] logo, int[] history, String streamUrl, String sourceUrl,
-                                   List<Integer> afFrequenciesKhz)
+                                   List<Integer> afFrequenciesKhz, int multipathTenths, boolean magicDab)
         implements CustomPacketPayload {
-    public record Entry(String dimension, long pos, String location) { }
+    public record Entry(String dimension, long pos, String location, boolean magicDab, String previewUrl) { }
     public static final Type<SyncWebTabletPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(Radio.MODID, "sync_web_tablet"));
     public static final StreamCodec<ByteBuf, SyncWebTabletPayload> STREAM_CODEC = StreamCodec.of(
@@ -29,7 +29,8 @@ public record SyncWebTabletPayload(int containerId, boolean localConfig, List<En
         b.writeInt(p.containerId); b.writeBoolean(p.localConfig);
         b.writeShort(p.servers.size());
         for (Entry entry : p.servers) {
-            string(b, entry.dimension, 128); b.writeLong(entry.pos); string(b, entry.location, 256);
+            string(b, entry.dimension, 128); b.writeLong(entry.pos); string(b, entry.location, 256); b.writeBoolean(entry.magicDab);
+            if (entry.magicDab) string(b, entry.previewUrl, 2048);
         }
         string(b, p.selectedDimension, 128); b.writeLong(p.selectedPos); b.writeBoolean(p.selected);
         string(b, p.location, 256); string(b, p.backgroundUrl, 2048); b.writeInt(p.themeColor);
@@ -45,14 +46,21 @@ public record SyncWebTabletPayload(int containerId, boolean localConfig, List<En
         string(b, p.streamUrl, 2048); string(b, p.sourceUrl, 2048);
         b.writeByte(Math.min(32, p.afFrequenciesKhz.size()));
         for (int i = 0; i < Math.min(32, p.afFrequenciesKhz.size()); i++) b.writeInt(p.afFrequenciesKhz.get(i));
+        b.writeByte(Math.clamp(p.multipathTenths, 0, 100));
+        b.writeBoolean(p.magicDab);
     }
     private static SyncWebTabletPayload read(ByteBuf b) {
         int id = b.readInt(); boolean local = b.readBoolean();
         int count = b.readUnsignedShort();
         if (count > 1024) throw new IllegalArgumentException("Too many webservers");
         List<Entry> entries = new ArrayList<>(count);
-        for (int i = 0; i < count; i++)
-            entries.add(new Entry(readString(b, 128), b.readLong(), readString(b, 256)));
+        for (int i = 0; i < count; i++) {
+            String entryDimension = readString(b, 128);
+            long pos = b.readLong();
+            String location = readString(b, 256);
+            boolean magic = b.readBoolean();
+            entries.add(new Entry(entryDimension, pos, location, magic, magic ? readString(b, 2048) : ""));
+        }
         String dimension = readString(b, 128); long pos = b.readLong(); boolean selected = b.readBoolean();
         String location = readString(b, 256), background = readString(b, 2048); int color = b.readInt();
         boolean connected = b.readBoolean(), drm = b.readBoolean(); int frequency = b.readInt();
@@ -72,7 +80,7 @@ public record SyncWebTabletPayload(int containerId, boolean localConfig, List<En
         return new SyncWebTabletPayload(id, local, List.copyOf(entries), dimension, pos, selected,
                 location, background, color, connected, drm, frequency, signal, strength, snr, ber,
                 ps, pi, country, rt, identified, name, x, y, z, power, bearing, distance,
-                logo, history, stream, source, List.copyOf(af));
+                logo, history, stream, source, List.copyOf(af), b.readUnsignedByte(), b.readBoolean());
     }
     private static void string(ByteBuf b, String value, int max) { ByteBufCodecs.stringUtf8(max).encode(b, value); }
     private static String readString(ByteBuf b, int max) { return ByteBufCodecs.stringUtf8(max).decode(b); }

@@ -60,7 +60,6 @@ public class DabServerMenu extends AbstractContainerMenu {
     private final DataSlot[] stationLicSlots;
     private final DataSlot muxCapacitySlot;
     private final DataSlot muxUsedSlot;
-    private final DataSlot muxCorrectionSlot;
     private final DataSlot[] ensembleNameSlots;
     private final DataSlot ensembleNameLengthSlot;
     private final DataSlot[] stationSidSlots;
@@ -106,7 +105,6 @@ public class DabServerMenu extends AbstractContainerMenu {
         stationLicSlots = addCharSlots(16);
         muxCapacitySlot = addDataSlot(DataSlot.standalone());
         muxUsedSlot = addDataSlot(DataSlot.standalone());
-        muxCorrectionSlot = addDataSlot(DataSlot.standalone());
         ensembleNameLengthSlot = addDataSlot(DataSlot.standalone());
         ensembleNameSlots = addCharSlots(ENSEMBLE_NAME_MAX);
         stationSidLengthSlot = addDataSlot(DataSlot.standalone());
@@ -228,11 +226,58 @@ public class DabServerMenu extends AbstractContainerMenu {
         return true;
     }
 
+    private final DataSlot spiRate = addDataSlot(DataSlot.standalone());
+    private final DataSlot spiEc = addDataSlot(DataSlot.standalone());
+    private final DataSlot serviceVersion = addDataSlot(DataSlot.standalone());
+    private final DataSlot serviceEc = addDataSlot(DataSlot.standalone());
+    private final DataSlot servicePad = addDataSlot(DataSlot.standalone());
+    private final DataSlot artFlags = addDataSlot(DataSlot.standalone());
+    private final DataSlot logoLength = addDataSlot(DataSlot.standalone());
+    private final DataSlot[] logo = addCharSlots(256);
+    private final DataSlot motLogoLength = addDataSlot(DataSlot.standalone());
+    private final DataSlot[] motLogo = addCharSlots(256);
+    private final DataSlot encodingSaveResult = addDataSlot(DataSlot.standalone());
+
+    public int encodingSaveResult() { return encodingSaveResult.get(); }
+
+    public int spiRate() { return spiRate.get(); }
+    public int spiEc() { return spiEc.get(); }
+    public int serviceVersion() { return serviceVersion.get(); }
+    public int serviceEc() { return serviceEc.get(); }
+    public int servicePad() { return servicePad.get(); }
+    public int artFlags() { return artFlags.get(); }
+    public String motLogoUrl() { return readString(motLogoLength, motLogo); }
+    public String logoUrl() { return readString(logoLength, logo); }
+
     public void applyAction(String action, String value) {
         if (blockEntity == null) {
             return;
         }
         int ensembleIndex = selectedEnsembleSlot.get();
+        if (action.equals("set_spi") || action.equals("set_service_encoding")) {
+            boolean saved = false;
+            try {
+                String[] parts = value.split("\\n", 6);
+                var corrections = com.radiomod.signal.DabErrorCorrection.values();
+                if (ensembleIndex < 0 || ensembleIndex >= blockEntity.getEnsembleCount()) {
+                    saved = false;
+                } else if (action.equals("set_spi") && parts.length == 2) {
+                    saved = blockEntity.configureSpi(ensembleIndex, Integer.parseInt(parts[0]), corrections[Integer.parseInt(parts[1])]);
+                } else if (action.equals("set_service_encoding") && (parts.length == 5 || parts.length == 6)
+                        && getMode() == MODE_STATION_DETAIL && blockEntity.getStationCount(ensembleIndex) > 0) {
+                    int flags = Integer.parseInt(parts[3]);
+                    saved = blockEntity.configureService(ensembleIndex, selectedStationSlot.get(),
+                            com.radiomod.signal.DabVersion.values()[Integer.parseInt(parts[0])],
+                            corrections[Integer.parseInt(parts[1])], Integer.parseInt(parts[2]),
+                            parts[4], (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, parts.length == 6 ? parts[5] : motLogoUrl());
+                }
+            } catch (IllegalArgumentException | IndexOutOfBoundsException ignored) { }
+            statusMessage = saved ? "Settings saved" : "Invalid settings or MUX capacity exceeded";
+            int revision = (Math.abs(encodingSaveResult.get()) % 32_767) + 1;
+            encodingSaveResult.set(saved ? revision : -revision);
+            broadcastChanges();
+            return;
+        }
         if ("set_ensemble_name".equals(action)) {
             blockEntity.renameEnsemble(ensembleIndex, value);
             syncData();
@@ -450,18 +495,12 @@ public class DabServerMenu extends AbstractContainerMenu {
     public boolean isStationDlsPlus() { return stationDlsPlusSlot.get() > 0; }
     public String getStationLic() { return readString(stationLicLengthSlot, stationLicSlots); }
 
-    public int getMuxCapacityKbps() {
+    public int getMuxCapacityUnits() {
         return muxCapacitySlot.get();
     }
 
-    public int getMuxUsedKbps() {
+    public int getMuxUsedUnits() {
         return muxUsedSlot.get();
-    }
-
-    public String getMuxErrorCorrectionLabel() {
-        int index = Math.max(0, Math.min(com.radiomod.signal.DabErrorCorrection.values().length - 1,
-                muxCorrectionSlot.get()));
-        return com.radiomod.signal.DabErrorCorrection.values()[index].getLabel();
     }
 
     public boolean isStationDlsUrlMode() {
@@ -539,7 +578,6 @@ public class DabServerMenu extends AbstractContainerMenu {
             setStringSlots("", stationLicLengthSlot, stationLicSlots, 16);
             muxCapacitySlot.set(0);
             muxUsedSlot.set(0);
-            muxCorrectionSlot.set(0);
             setStringSlots("", ensembleNameLengthSlot, ensembleNameSlots, ENSEMBLE_NAME_MAX);
             setStringSlots("", stationSidLengthSlot, stationSidSlots, SID_MAX);
             setStringSlots("", stationLabelLengthSlot, stationLabelSlots, LABEL_MAX);
@@ -561,7 +599,6 @@ public class DabServerMenu extends AbstractContainerMenu {
             setStringSlots("", stationLicLengthSlot, stationLicSlots, 16);
             muxCapacitySlot.set(0);
             muxUsedSlot.set(0);
-            muxCorrectionSlot.set(0);
             selectedEnsembleSlot.set(0);
             stationCountSlot.set(0);
             selectedStationSlot.set(0);
@@ -581,9 +618,20 @@ public class DabServerMenu extends AbstractContainerMenu {
         int ensembleIndex = Math.max(0, Math.min(ensembleCount - 1, selectedEnsembleSlot.get()));
         selectedEnsembleSlot.set(ensembleIndex);
         DabEnsembleDefinition ensemble = blockEntity.getEnsemble(ensembleIndex);
-        muxCapacitySlot.set(blockEntity.getMuxCapacityKbps(ensembleIndex));
-        muxUsedSlot.set(blockEntity.getMuxUsedKbps(ensembleIndex));
-        muxCorrectionSlot.set(blockEntity.getMuxErrorCorrection(ensembleIndex).ordinal());
+        muxCapacitySlot.set(DabServerBlockEntity.MUX_CAPACITY_UNITS);
+        muxUsedSlot.set(blockEntity.getMuxUsedUnits(ensembleIndex));
+        var artworkMux = ensemble;
+        spiRate.set(artworkMux.spiRate());
+        spiEc.set(artworkMux.spiProtection().ordinal());
+        if (!artworkMux.stations().isEmpty()) {
+            var service = blockEntity.getStation(ensembleIndex, selectedStationSlot.get());
+            serviceVersion.set((service.version() == null ? blockEntity.defaultVersion(ensembleIndex) : service.version()).ordinal());
+            serviceEc.set((service.protection() == null ? blockEntity.getMuxErrorCorrection(ensembleIndex) : service.protection()).ordinal());
+            servicePad.set(service.padKbps());
+            artFlags.set((service.hdMot() ? 1 : 0) | (service.coverArt() ? 2 : 0) | (service.motDisabled() ? 4 : 0));
+            setStringSlots(service.logoUrl(), logoLength, logo, 256);
+            setStringSlots(service.motLogoUrl(), motLogoLength, motLogo, 256);
+        }
         setStringSlots(ensemble.name(), ensembleNameLengthSlot, ensembleNameSlots, ENSEMBLE_NAME_MAX);
 
         int stationCount = ensemble.stations().size();

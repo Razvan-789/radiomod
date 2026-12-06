@@ -29,8 +29,8 @@ public class DigitalRadioItem extends RadioItem {
         setTechnisatSelected(player, false);
         setSonySelected(player, false);
         PortableDrmRadioItem.setSelected(player, false);
+        setMode(player, MODE_FM);
         if (!level.isClientSide()) {
-            setMode(player, MODE_FM);
             MenuProvider provider = new SimpleMenuProvider((containerId, inventory, menuPlayer) ->
                     new RadioMenu(containerId, inventory, player, stack), TITLE);
             player.openMenu(provider);

@@ -19,6 +19,18 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 public class TransmitterBlockEntity extends BlockEntity {
+    public final com.radiomod.signal.FmPlusConfig fmPlus = new com.radiomod.signal.FmPlusConfig();
+
+    public void upgradeFmPlus(boolean opus) {
+        fmPlus.enabled = true;
+        fmPlus.opus = opus;
+        setChangedAndSync();
+    }
+
+    public void copyFmPlusFrom(TransmitterBlockEntity source) {
+        fmPlus.load(source.fmPlus.save().copy());
+        setChangedAndSync();
+    }
     private static final int PS_MAX_CHARS = 512;
     private static final int AF_MAX_CHARS = 32767;
     private static final int STREAM_URL_MAX_CHARS = 1024;
@@ -134,6 +146,11 @@ public class TransmitterBlockEntity extends BlockEntity {
     }
 
     public void applyRdsConfigAction(String action, String value) {
+        if (action.startsWith("plus_") && fmPlus.enabled) {
+            fmPlus.set(action.substring(5), value);
+            setChangedAndSync();
+            return;
+        }
         switch (action) {
             case "set_pi" -> rdsPi = sanitizeHex(value, 4, "9150");
             case "set_ps" -> rdsPs = sanitizeAscii(value, PS_MAX_CHARS);
@@ -420,6 +437,7 @@ public class TransmitterBlockEntity extends BlockEntity {
     @Override
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
+        tag.put("FmPlus", fmPlus.save());
         tag.putInt(KEY_FREQUENCY_KHZ, frequencyKhz);
         tag.putInt(KEY_POWER_W, powerW);
         tag.putBoolean(KEY_RDS_GROUPS, false);
@@ -465,6 +483,7 @@ public class TransmitterBlockEntity extends BlockEntity {
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
+        fmPlus.load(tag.getCompound("FmPlus"));
         frequencyKhz = SignalMath.clampFmFrequencyKhz(tag.getInt(KEY_FREQUENCY_KHZ));
         powerW = SignalMath.clampPowerW(tag.getInt(KEY_POWER_W));
         int lowMask = tag.getInt(KEY_RDS_GROUPS + "Low");
@@ -515,6 +534,13 @@ public class TransmitterBlockEntity extends BlockEntity {
             return;
         }
         BlockState state = getBlockState();
+        if (state.hasProperty(com.radiomod.block.TransmitterBlock.UPGRADE)) {
+            int variant = fmPlus.enabled ? (fmPlus.opus ? 2 : 1) : 0;
+            if (state.getValue(com.radiomod.block.TransmitterBlock.UPGRADE) != variant) {
+                level.setBlock(worldPosition, state.setValue(com.radiomod.block.TransmitterBlock.UPGRADE, variant), 3);
+                state = getBlockState();
+            }
+        }
         level.sendBlockUpdated(worldPosition, state, state, 3);
     }
 

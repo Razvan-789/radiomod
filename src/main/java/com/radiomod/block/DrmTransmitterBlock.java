@@ -45,10 +45,12 @@ public class DrmTransmitterBlock extends BaseEntityBlock {
     }
     @Override public void onRemove(BlockState oldState, Level level, BlockPos pos, BlockState newState, boolean moved) {
         if (!oldState.is(newState.getBlock()) && !level.isClientSide()) {
-            if (level.getBlockEntity(pos) instanceof DrmTransmitterBlockEntity tx
-                    && tx.getAntennaPos() != null
-                    && level.getBlockEntity(tx.getAntennaPos()) instanceof AntennaBlockEntity antenna
-                    && pos.equals(antenna.getLinkedTransmitterPos())) antenna.setLinkedTransmitterPos(null);
+            if (level.getBlockEntity(pos) instanceof DrmTransmitterBlockEntity tx) {
+                if (tx.getAntennaPos() != null
+                        && level.getBlockEntity(tx.getAntennaPos()) instanceof AntennaBlockEntity antenna
+                        && pos.equals(antenna.getLinkedTransmitterPos())) antenna.setLinkedTransmitterPos(null);
+                tx.releaseBroadcastTickets();
+            }
             TransmitterChunkLoading.releaseChunkIfUnused(level, pos);
         }
         super.onRemove(oldState, level, pos, newState, moved);

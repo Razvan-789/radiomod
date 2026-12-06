@@ -12,8 +12,9 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 public class DrmRadioMenu extends AbstractContainerMenu {
-    public static final int DOWN = 0, UP = 1, MUTE = 2, SET_FREQ = 100_000;
+    public static final int DOWN = 0, UP = 1, MUTE = 2, SET_FREQ = 100_000, VOLUME_BUTTON = 1_000;
     @Nullable private final DrmRadioBlockEntity radio;
+    private final DataSlot volume = addDataSlot(DataSlot.standalone());
     private final DataSlot frequency = addDataSlot(DataSlot.standalone());
     private final DataSlot connected = addDataSlot(DataSlot.standalone());
     private final DataSlot muted = addDataSlot(DataSlot.standalone());
@@ -34,6 +35,7 @@ public class DrmRadioMenu extends AbstractContainerMenu {
     }
     private void sync() {
         if (radio == null) return;
+        volume.set(radio.getVolume());
         frequency.set(radio.getFrequencyKhz()); connected.set(radio.hasReceiveAntennaConnected() ? 1 : 0);
         muted.set(radio.isMuted() ? 1 : 0);
         DrmReception.Sample sample = DrmReception.sample(radio);
@@ -51,6 +53,7 @@ public class DrmRadioMenu extends AbstractContainerMenu {
         }
     }
     @Override public void broadcastChanges() { sync(); super.broadcastChanges(); }
+    public int getVolume() { return volume.get(); }
     public int frequency() { return frequency.get(); }
     public boolean connected() { return connected.get() != 0; }
     public boolean muted() { return muted.get() != 0; }
@@ -68,6 +71,10 @@ public class DrmRadioMenu extends AbstractContainerMenu {
     public String image() { return image.get(); }
     @Override public boolean clickMenuButton(Player player, int id) {
         if (radio == null || !stillValid(player)) return false;
+        if (id >= VOLUME_BUTTON && id <= VOLUME_BUTTON + 200) {
+            radio.setVolume(id - VOLUME_BUTTON);
+            return true;
+        }
         if (id >= SET_FREQ) radio.setFrequencyKhz(id - SET_FREQ);
         else switch (id) {
             case DOWN -> radio.setFrequencyKhz(radio.getFrequencyKhz() - 1);

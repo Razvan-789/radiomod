@@ -20,6 +20,7 @@ public class RadioItem extends Item {
     public static final int MODE_FM = 0;
     public static final int MODE_DAB = 1;
     public static final int MODE_DRM = 2;
+    public static final int MODE_FM_PLUS = 3;
     public static final int DX3_PREFER_DAB = 0;
     public static final int DX3_PREFER_FM = 1;
     public static final int DX3_BALANCED = 2;
@@ -67,7 +68,7 @@ public class RadioItem extends Item {
         setDx3Selected(player, false);
         setTechnisatSelected(player, false);
         setSonySelected(player, false);
-        if (getMode(player) == MODE_DRM) setMode(player, MODE_FM);
+        if (getMode(player) == MODE_DRM || getMode(player) == MODE_FM_PLUS) setMode(player, MODE_FM);
         PortableDrmRadioItem.setSelected(player, false);
         if (!level.isClientSide()) {
             MenuProvider provider = new SimpleMenuProvider((containerId, inventory, menuPlayer) ->
@@ -228,7 +229,7 @@ public class RadioItem extends Item {
     }
 
     public static void setMode(Player player, int mode) {
-        PLAYER_MODE.put(player.getUUID(), mode == MODE_DAB ? MODE_DAB : mode == MODE_DRM ? MODE_DRM : MODE_FM);
+        PLAYER_MODE.put(player.getUUID(), mode >= MODE_FM && mode <= MODE_FM_PLUS ? mode : MODE_FM);
     }
 
     public static int getFmStepMode(Player player) {

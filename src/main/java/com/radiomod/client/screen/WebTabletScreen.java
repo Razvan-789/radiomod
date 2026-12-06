@@ -1,5 +1,6 @@
 package com.radiomod.client.screen;
 
+import com.radiomod.Config;
 import com.radiomod.client.WebTabletAudio;
 import com.radiomod.menu.WebTabletMenu;
 import com.radiomod.network.SyncWebTabletPayload;
@@ -19,6 +20,7 @@ import org.lwjgl.glfw.GLFW;
 
 /** In-game FM-DX style remote receiver, shared by all viewers of one webserver. */
 public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
+    private RadioVolumeSlider volume;
     private static final int TEXT = 0xFFF2F6EB, DIM = 0xFFB0BAA9;
     private static final int[] ADSB_ZOOMS = {1, 2, 5, 10, 25, 70, 140, 280};
     private EditBox frequency, location, background, color;
@@ -33,8 +35,8 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
     public WebTabletScreen(WebTabletMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
         imageWidth = 620; imageHeight = 374; inventoryLabelY = 1000;
-        configPage = menu.localConfig();
-        homePage = !menu.localConfig();
+        configPage = menu.localConfig() && !menu.laptopMode();
+        homePage = !menu.localConfig() || menu.laptopMode();
     }
     @Override protected void init() {
         imageWidth = Math.min(620, width - 12);
@@ -50,12 +52,17 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         int cardWidth = Math.min(190, (w - 68) / 2);
         int firstCard = x + w / 2 - cardWidth - 16;
         int secondCard = x + w / 2 + 16;
-        webApp = addRenderableWidget(Button.builder(Component.literal("WEBSERVERS"), b -> openWebApp())
-                .bounds(firstCard + 12, y + 239, Math.max(70, cardWidth - 24), 24).build());
-        flightApp = addRenderableWidget(Button.builder(Component.literal("FLIGHTTRACKING"), b -> openFlightApp())
-                .bounds(secondCard + 12, y + 239, Math.max(70, cardWidth - 24), 24).build());
-        propagationApp = addRenderableWidget(Button.builder(Component.literal("PROPAGATION"), b -> openPropagationApp())
-                .bounds(x + w / 2 - 90, y + h - 36, 180, 23).build());
+        boolean laptop = menu.laptopMode();
+        int appY = laptop ? y + h / 2 - 18 : y + 239;
+        webApp = addRenderableWidget(Button.builder(Component.literal(laptop ? "FM-DX WEBSERVER" : "WEBSERVERS"),
+                b -> { if (laptop) openLaptopApp(1); else openWebApp(); })
+                .bounds(firstCard + 12, appY, Math.max(70, cardWidth - 24), 24).build());
+        flightApp = addRenderableWidget(Button.builder(Component.literal(laptop ? "MAGIC DAB" : "FLIGHTTRACKING"),
+                b -> { if (laptop) openLaptopApp(2); else openFlightApp(); })
+                .bounds(secondCard + 12, appY, Math.max(70, cardWidth - 24), 24).build());
+        propagationApp = addRenderableWidget(Button.builder(Component.literal(laptop ? "SDR SPECTRUM" : "PROPAGATION"),
+                b -> { if (laptop) openLaptopApp(3); else openPropagationApp(); })
+                .bounds(x + w / 2 - 90, laptop ? appY + 36 : y + h - 36, 180, 23).build());
         adsbDimension = addRenderableWidget(Button.builder(Component.literal("DIMENSION"), b -> cycleAdsbDimension())
                 .bounds(x + 317, y + 10, Math.max(70, w - 448), 20).build());
         fm = addRenderableWidget(Button.builder(Component.literal("FM"), b -> send("mode", "", 0))
@@ -65,7 +72,19 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         af = addRenderableWidget(Button.builder(Component.literal("AF"), b -> afPage = !afPage)
                 .bounds(x + 261, y + 10, 48, 20).build());
         settings = addRenderableWidget(Button.builder(Component.literal("SETTINGS"), b -> {
+            if (menu.laptopMode() && configPage) {
+                showHome();
+                return;
+            }
+            if (configPage) saveConfig();
+            if (menu.laptopMode() && homePage) {
+                configPage = true;
+                homePage = false;
+                updateWidgets();
+                return;
+            }
             configPage = !configPage;
+            if (!configPage && menu.snapshot() != null && menu.snapshot().magicDab()) send("dab_art", "", 1);
         }).bounds(x + w - 119, y + 10, 78, 20).build());
         addRenderableWidget(Button.builder(Component.literal("X"), b -> onClose())
                 .bounds(x + w - 31, y + 10, 20, 20).build());
@@ -82,6 +101,9 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
             playing = !playing;
             if (!playing) stopAudio();
         }).bounds(x + w - 112, y + h - 39, 98, 22).build());
+        int volumeX = w >= 548 ? x + w - 235 : x + w - 124;
+        int volumeY = w >= 548 ? y + h - 39 : y + h - 62;
+        volume = addRenderableWidget(RadioVolumeSlider.local(volumeX, volumeY, 115, 22, Config.WEB_RADIO_VOLUME));
         adsbRange = addRenderableWidget(Button.builder(Component.literal("ZOOM 70 km"), b -> {
             SyncAdsbTabletPayload view = menu.adsbSnapshot();
             int current = view == null ? 70 : view.rangeKm();
@@ -96,7 +118,25 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
                 .bounds(x + 145, y + 222, 130, 22).build());
         updateWidgets();
     }
+    private void openLaptopApp(int app) {
+        if (menu.snapshot() == null) return;
+        configPage = false;
+        homePage = app == 3;
+        send("laptop_app", "", app);
+        updateWidgets();
+    }
+
     private void showHome() {
+        if (menu.laptopMode()) {
+            if (configPage) saveConfig();
+            configPage = false;
+            homePage = true;
+            afPage = false;
+            stopAudio();
+            send("laptop_app", "", 0);
+            updateWidgets();
+            return;
+        }
         if (menu.localConfig()) return;
         if (propagationMode) send("propagation_mode", "", 0);
         if (adsbMode) send("adsb_mode", "", 0);
@@ -174,13 +214,19 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         frequency.setFocused(false);
     }
     private void saveConfig() {
-        if (!menu.localConfig()) return;
+        if (!menu.localConfig() || menu.snapshot() == null) return;
         if (!location.getValue().equals(lastLocation)) send("location", location.getValue(), 0);
         if (!background.getValue().equals(lastBackground)) send("background", background.getValue(), 0);
         if (color.getValue().matches("(?i)[0-9a-f]{6}") && !color.getValue().equalsIgnoreCase(lastColor))
             send("color", "", Integer.parseInt(color.getValue(), 16));
     }
     @Override public void onClose() { saveConfig(); stopAudio(); super.onClose(); }
+    private boolean leavingMagicDab;
+    void returnFromMagicDab() {
+        if (menu.laptopMode()) showHome();
+        else if (menu.localConfig()) configPage = true;
+        else leavingMagicDab = true;
+    }
     private void stopAudio() { playing = false; WebTabletAudio.get().stop(); }
     @Override public boolean keyPressed(int key, int scan, int mods) {
         if (textFocused() && minecraft != null && minecraft.options.keyInventory.matches(key, scan)) return true;
@@ -195,7 +241,12 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
     }
     @Override protected void containerTick() {
         super.containerTick();
-        if (homePage) { WebTabletAudio.get().stop(); updateWidgets(); return; }
+        if (homePage) {
+            WebTabletAudio.get().stop();
+            if (menu.laptopMode() && menu.snapshot() != null) syncConfig(menu.snapshot());
+            updateWidgets();
+            return;
+        }
         if (propagationMode) { WebTabletAudio.get().stop(); updateWidgets(); return; }
         if (adsbMode) {
             WebTabletAudio.get().stop();
@@ -210,12 +261,21 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         }
         SyncWebTabletPayload state = menu.snapshot();
         if (state == null) return;
+        if (!state.selected()) leavingMagicDab = false;
+        if (state.magicDab() && !configPage && !leavingMagicDab && minecraft.screen == this) {
+            stopAudio();
+            minecraft.setScreen(new MagicDabScreen(this, menu));
+            return;
+        }
         String nextFrequency = String.format(Locale.ROOT, "%.3f", state.frequencyKhz() / 1000.0);
         if (!frequency.isFocused() && !frequency.getValue().equals(nextFrequency)) frequency.setValue(nextFrequency);
-        lastLocation = sync(location, lastLocation, state.location());
-        lastBackground = sync(background, lastBackground, state.backgroundUrl());
-        lastColor = sync(color, lastColor, String.format(Locale.ROOT, "%06X", state.themeColor()));
-        if (playing && state.selected())
+        syncConfig(state);
+        boolean receiving = playing && state.selected() && (!menu.laptopMode() || state.connected());
+        if (receiving && !state.drm())
+            WebTabletAudio.get().playProfile(minecraft, state.signal(), state.streamUrl(), state.sourceUrl(),
+                    com.radiomod.signal.FmAudioProfile.sample(state.signal(), state.signalTenths() / 10.0,
+                            state.snrTenths() / 10.0, 200, state.multipathTenths() / 10.0));
+        else if (receiving)
             WebTabletAudio.get().play(minecraft, state.drm(), state.signal(),
                     state.signalTenths() / 10.0, state.snrTenths() / 10.0,
                     state.streamUrl(), state.sourceUrl());
@@ -223,18 +283,27 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         play.setMessage(Component.literal(playing ? "■ STOP" : "▶ PLAY"));
         updateWidgets();
     }
+    private void syncConfig(SyncWebTabletPayload state) {
+        lastLocation = sync(location, lastLocation, state.location());
+        lastBackground = sync(background, lastBackground, state.backgroundUrl());
+        lastColor = sync(color, lastColor, String.format(Locale.ROOT, "%06X", state.themeColor()));
+    }
+
     private String sync(EditBox box, String previous, String current) {
-        if (!box.isFocused() && box.getValue().equals(previous) && !current.equals(previous)) box.setValue(current);
+        if (box.getValue().equals(previous)) box.setValue(current);
         return current;
     }
     private void updateWidgets() {
+        volume.visible = false;
         SyncWebTabletPayload state = menu.snapshot();
-        home.visible = !menu.localConfig() && !homePage;
+        home.visible = (!menu.localConfig() || menu.laptopMode()) && !homePage;
         webApp.visible = flightApp.visible = propagationApp.visible = homePage;
         if (homePage) {
             back.visible = fm.visible = drm.visible = af.visible = down.visible = up.visible = tune.visible = play.visible = false;
             frequency.visible = settings.visible = location.visible = background.visible = color.visible = save.visible = false;
             adsbRange.visible = adsbDimension.visible = false;
+            settings.visible = menu.laptopMode() && state != null && state.selected();
+            settings.setMessage(Component.literal("SETTINGS"));
             return;
         }
         if (propagationMode) {
@@ -267,11 +336,13 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         if (state != null && state.drm()) afPage = false;
         if (state != null) af.setMessage(Component.literal("AF " + state.afFrequenciesKhz().size()));
         frequency.visible = radio;
+        volume.visible = radio;
         settings.visible = menu.localConfig() && selected;
-        settings.setMessage(Component.literal(configPage ? "RADIO" : "SETTINGS"));
+        settings.setMessage(Component.literal(configPage ? menu.laptopMode() ? "APPS" : "RADIO" : "SETTINGS"));
         location.visible = background.visible = color.visible = save.visible = selected && configPage && menu.localConfig();
         if (state != null) {
             fm.active = state.drm(); drm.active = !state.drm();
+            play.active = !menu.laptopMode() || state.connected();
         }
     }
     @Override public boolean mouseClicked(double mx, double my, int button) {
@@ -488,6 +559,12 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         } else g.drawString(font, "Select a contact for details", 323, 294, DIM, false);
     }
     @Override protected void renderBg(GuiGraphics g, float partial, int mouseX, int mouseY) {
+        if (homePage && menu.laptopMode()) {
+            g.fill(leftPos, topPos, leftPos + imageWidth, topPos + imageHeight, 0xFF151B26);
+            g.fillGradient(leftPos + 5, topPos + 5, leftPos + imageWidth - 5, topPos + imageHeight - 5,
+                    0xFF243E53, 0xFF141B2D);
+            return;
+        }
         if (homePage) { renderHomeBg(g); return; }
         if (propagationMode) { renderPropagationBg(g); return; }
         if (adsbMode) { renderAdsbBg(g); return; }
@@ -517,6 +594,14 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
         g.fill(x + w / 2 + 4, y + 256, x + w - 18, y + h - 48, panel);
     }
     @Override protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
+        if (homePage && menu.laptopMode()) {
+            var state = menu.snapshot();
+            g.drawString(font, state == null ? "Radio Laptop" : fit(state.location(), imageWidth - 150),
+                    19, 17, TEXT, false);
+            g.drawCenteredString(font, state != null && state.connected() ? "Antenna connected"
+                    : "Connect an antenna with the Linking Tool", imageWidth / 2, imageHeight / 2 - 47, DIM);
+            return;
+        }
         if (homePage) { renderHomeLabels(g); return; }
         if (propagationMode) { renderPropagationLabels(g); return; }
         if (adsbMode) { renderAdsbLabels(g); return; }
@@ -531,7 +616,8 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
             g.drawString(font, "Location", 28, 96, TEXT, false);
             g.drawString(font, "Background", 28, 140, TEXT, false);
             g.drawString(font, "Theme RGB", 28, 184, TEXT, false);
-            g.drawString(font, state.connected() ? "Antenna connected" : "Link an antenna for stronger reception",
+            g.drawString(font, state.connected() ? "Antenna connected" : menu.laptopMode()
+                    ? "Connect an antenna with the Linking Tool" : "Link an antenna for stronger reception",
                     28, 263, state.connected() ? accent : DIM, false);
             return;
         }
@@ -561,9 +647,9 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
                     + state.bearing() + "°", w / 2 + 13, 296, DIM, false);
         } else g.drawString(font, state.drm() ? "DRM service" : "Decoding PI and PS...",
                 w / 2 + 13, 282, DIM, false);
-        if (!state.rt().isBlank()) g.drawString(font, fit(state.rt(), w - 48), 26, imageHeight - 61, TEXT, false);
+        if (!state.rt().isBlank()) g.drawString(font, fit(state.rt(), w - (w >= 548 ? 48 : 157)), 26, imageHeight - 61, TEXT, false);
         g.drawString(font, state.drm() ? "0.150–30.000 MHz" : "65.000–108.000 MHz",
-                307, imageHeight - 31, DIM, false);
+                26, imageHeight - 49, DIM, false);
     }
     private void renderList(GuiGraphics g, SyncWebTabletPayload state, int accent) {
         g.drawString(font, "Choose a webserver to receive from its location", 21, 51, DIM, false);
@@ -573,10 +659,17 @@ public class WebTabletScreen extends AbstractContainerScreen<WebTabletMenu> {
             SyncWebTabletPayload.Entry entry = state.servers().get(row + listScroll);
             int y = 72 + row * 34;
             g.fill(20, y, imageWidth - 20, y + 31, panelColor(0x8BD15B));
-            g.drawString(font, fit(entry.location(), imageWidth - 170), 29, y + 5, accent, false);
+            int textX = 29;
+            if (!entry.previewUrl().isBlank()) {
+                WebBackgroundCache.draw(g, entry.previewUrl(), 24, y + 3, 42, 25);
+                textX = 73;
+            }
+            g.drawString(font, fit(entry.location(), imageWidth - textX - 100), textX, y + 5, accent, false);
+            g.drawString(font, entry.magicDab() ? "MAGIC DAB" : "FM-DX", imageWidth - 89, y + 5,
+                    entry.magicDab() ? 0xFFAB91FF : accent, false);
             net.minecraft.core.BlockPos pos = net.minecraft.core.BlockPos.of(entry.pos());
-            g.drawString(font, fit(entry.dimension() + "  ·  " + pos.toShortString(), imageWidth - 65),
-                    29, y + 18, DIM, false);
+            g.drawString(font, fit(entry.dimension() + "  ·  " + pos.toShortString(), imageWidth - textX - 24),
+                    textX, y + 18, DIM, false);
         }
     }
     private void renderAf(GuiGraphics g, SyncWebTabletPayload state, int accent) {

@@ -1,4 +1,6 @@
 {
+  "block.radio.magic_dab_webserver": "Magic DAB Webserver",
+  "tooltip.radio.magic_dab_webserver": "Shares DAB reception from a linked antenna with tablet listeners.",
   "itemGroup.radio": "Radio+",
   "block.radio.transmitter": "Transmitter",
   "block.radio.dab_transmitter": "DAB/DAB+ Transmitter",
@@ -104,8 +106,8 @@
   "screen.radio.dab_server.mot_url_hint": "https://.../image.png",
   "screen.radio.dab_server.stream_url": "Station Stream URL",
   "screen.radio.dab_server.stream_url_hint": "HTTP(S) audio stream URL",
-  "screen.radio.dab_server.bitrate": "Bitrate kbps",
-  "screen.radio.dab_server.bitrate_hint": "Multiple of 8; total must fit MUX capacity",
+  "screen.radio.dab_server.bitrate": "Service kbps",
+  "screen.radio.dab_server.bitrate_hint": "Total audio + PAD, in multiples of 8 kbps",
   "screen.radio.dab_server.mode_ensembles": "Manage MUXes",
   "screen.radio.dab_server.mode_stations": "Stations in %s",
   "screen.radio.dab_server.mode_station_detail": "Edit station: %s",
@@ -224,5 +226,18 @@
   "tooltip.radio.web_tablet": "Opens Webservers and FlightTracking apps.",
   "tooltip.radio.adsb_transponder": "Broadcasts its carrier’s position, altitude, heading, and speed.",
   "tooltip.radio.navigator": "Shows nearby ADS-B contacts and two tuned VOR readings.",
-  "tooltip.radio.linking_tool": "Connects antennas, receivers, servers, transmitters, and radio displays."
+  "tooltip.radio.linking_tool": "Connects antennas, receivers, servers, transmitters, and radio displays.",
+  "item.radio.fm_plus_upgrade": "FM+ Transmitter Upgrade",
+  "item.radio.efm_plus_upgrade": "eFM+ Transmitter Upgrade",
+  "tooltip.radio.fm_plus_upgrade": "Right-click an FM transmitter to install MP3 digital sidebands. Keeps its settings.",
+  "tooltip.radio.efm_plus_upgrade": "Right-click an FM transmitter to install Opus-rate digital sidebands. Keeps its settings.",
+  "block.radio.pure_evoke": "Pure Evoke-1",
+  "container.radio.pure_evoke": "Pure Evoke-1",
+  "tooltip.radio.pure_evoke": "Placeable DAB radio with a built-in speaker. Scan to find stations.",
+  "item.radio.digitradio_210": "TechniSat DigiTradio 210",
+  "container.radio.digitradio_210": "TechniSat DigiTradio 210",
+  "tooltip.radio.digitradio_210": "Handheld radio for FM, DAB and DAB+ with automatic tuning.",
+  "block.radio.laptop": "Radio Laptop",
+  "container.radio.laptop": "Radio Laptop",
+  "tooltip.radio.laptop": "Place and link an antenna to use SDR Spectrum, Magic DAB, and FM-DX."
 }

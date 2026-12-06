@@ -30,7 +30,7 @@ final class WebBackgroundCache {
         if (entry == null) {
             entry = new Entry(CompletableFuture.supplyAsync(() -> fetch(url)));
             CACHE.put(url, entry);
-            if (CACHE.size() > 4) {
+            if (CACHE.size() > 10) {
                 String eldest = CACHE.keySet().iterator().next();
                 Entry removed = CACHE.remove(eldest);
                 if (removed.texture != null) Minecraft.getInstance().getTextureManager().release(removed.texture);
@@ -50,7 +50,7 @@ final class WebBackgroundCache {
             }
         }
         if (entry.texture != null)
-            graphics.blit(entry.texture, x, y, 0f, 0f, width, height, WIDTH, HEIGHT);
+            graphics.blit(entry.texture, x, y, width, height, 0f, 0f, WIDTH, HEIGHT, WIDTH, HEIGHT);
     }
 
     private static int[] fetch(String url) {

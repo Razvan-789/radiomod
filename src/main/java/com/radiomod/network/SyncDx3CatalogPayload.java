@@ -21,7 +21,7 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
         buffer.writeInt(payload.containerId);
         buffer.writeShort(payload.stations.size());
         for (Dx3Station station : payload.stations) {
-            buffer.writeBoolean(station.dab());
+            buffer.writeByte(station.type().ordinal());
             buffer.writeInt(station.tuning());
             writeString(buffer, station.sid(), 16);
             writeString(buffer, station.mux(), 64);
@@ -46,7 +46,9 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
         }
         List<Dx3Station> stations = new ArrayList<>(count);
         for (int index = 0; index < count; index++) {
-            boolean dab = buffer.readBoolean();
+            int typeId = buffer.readUnsignedByte();
+            if (typeId >= Dx3Station.Type.values().length) throw new IllegalArgumentException("Invalid station type");
+            Dx3Station.Type type = Dx3Station.Type.values()[typeId];
             int tuning = buffer.readInt();
             String sid = readString(buffer, 16);
             String mux = readString(buffer, 64);
@@ -60,7 +62,7 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
                     logo[pixel] = buffer.readInt();
                 }
             }
-            stations.add(new Dx3Station(dab, tuning, sid, mux, label, sortName, detail, logo));
+            stations.add(new Dx3Station(type, tuning, sid, mux, label, sortName, detail, logo));
         }
         return new SyncDx3CatalogPayload(containerId, List.copyOf(stations));
     }

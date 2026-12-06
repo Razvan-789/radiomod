@@ -46,6 +46,11 @@ public final class WebserverReception {
         BlockPos receivePos = webserver.receivePos();
         Vec3 receive = Vec3.atCenterOf(receivePos);
         double noiseFloor = SignalMath.calculateNoiseFloorDbuv(receive);
+        if (webserver.laptop() && !webserver.hasAntennaConnected()) {
+            clear(webserver);
+            return new Sample(false, noiseFloor, 0, 100, "", "", "", "", false,
+                    "", 0, 0, 0, 0, 0, 0, null, "", "", List.of());
+        }
         double drift = slowSignalDrift(level.getGameTime(), webserver.getBlockPos());
         boolean underwater = level.getFluidState(receivePos).is(FluidTags.WATER);
         if (webserver.drm()) {
@@ -86,10 +91,11 @@ public final class WebserverReception {
                             Vec3.atCenterOf(pos))
                     - (webserver.hasAntennaConnected() ? 0 : 22);
             signal = MeteorScatter.signal(level, tx, receive, tuned, signal, underwater);
+            signal = SignalMath.applyFmEnvironment(level, receive, signal);
             if (signal > bestSignal) { bestSignal = signal; best = tx; }
         }
         if (best != null) bestSignal += drift;
-        double snr = SignalMath.calculateSnrDb(bestSignal, noiseFloor);
+        double snr = FmSidebandInterference.analogueSnr(level, receive, underwater, best, tuned, 180, bestSignal, noiseFloor);
         if (best == null || bestSignal < 5) {
             clear(webserver);
             return new Sample(false, noiseFloor, 0, 100, "", "", "", "", false,
@@ -145,7 +151,7 @@ public final class WebserverReception {
             for (int mux = 0; mux < server.getEnsembleCount(); mux++) {
                 for (DabServerBlockEntity.DabStationDefinition station : server.getEnsemble(mux).stations()) {
                     if (station.sid().equalsIgnoreCase(pi)) {
-                        int[] pixels = Dx3Catalog.motPixels(station.motPng(), 64);
+                        int[] pixels = DabArtwork.publishedLogo(server.getEnsemble(mux), station, true);
                         if (pixels != null) return pixels;
                     }
                 }

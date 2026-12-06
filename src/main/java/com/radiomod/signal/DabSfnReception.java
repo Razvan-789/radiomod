@@ -9,7 +9,6 @@ import java.util.Map;
 import java.util.Comparator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
@@ -20,11 +19,22 @@ public final class DabSfnReception {
 
     /** A nonpositive receiver frequency measures each group at its own transmission frequency. */
     public static List<Group> scan(Player player, int overhead, int receiverFrequencyKhz) {
-        Entity moving = player.getVehicle() == null ? player : player.getVehicle();
-        if (moving.getDeltaMovement().length() * 20.0 > 84.0) {
+        double speed = ReceptionEnvironment.speedBlocksPerSecond(player);
+        if (speed > 84.0) {
             return List.of();
         }
-        return scan(player.level(), player.position(), overhead, receiverFrequencyKhz, player.isUnderWater());
+        ReceptionEnvironment.Sample environment = ReceptionEnvironment.sample(player.level(), player.position());
+        double speedPenalty = Math.pow(speed / 84.0, 2) * 7.0;
+        double multipathGain = Math.min(2.5, environment.multipath() * 0.45);
+        double noise = SignalMath.calculateNoiseFloorDbuv(player.position());
+        return scan(player.level(), player.position(), overhead, receiverFrequencyKhz, player.isUnderWater())
+                .stream().map(group -> {
+                    double signal = group.signalDbuv();
+                    double snr = Math.min(SignalMath.MAX_DAB_SNR_DB,
+                            SignalMath.calculateDabSnrDb(signal, noise) + multipathGain - speedPenalty);
+                    return new Group(group.frequencyKhz(), group.transmitter(), group.ensemble(),
+                            signal, snr, group.transmitterCount(), group.tiiSignals());
+                }).toList();
     }
 
     /** Static receivers are not subject to player or vehicle speed limits. */
@@ -58,8 +68,11 @@ public final class DabSfnReception {
                 signal += SignalMath.linkedAntennaGainDb(level, receiverAntennaPos,
                         receiverBlockPos, Vec3.atCenterOf(pos));
             }
-            String key = frequency + ":" + transmitter.getEnsembleId() + ":" + transmitter.getSfnIdentity()
-                    + ":" + transmitter.getDabVersion() + ":" + transmitter.getErrorCorrection();
+            String key = frequency + ":" + transmitter.getEnsembleId() + ":" + transmitter.getSfnIdentity();
+            if (ensemble.stations().stream().anyMatch(station -> station.version() == null))
+                key += ":" + transmitter.getDabVersion();
+            if (ensemble.stations().stream().anyMatch(station -> station.protection() == null))
+                key += ":" + transmitter.getErrorCorrection();
             aggregates.computeIfAbsent(key, ignored -> new Aggregate(frequency, transmitter, ensemble))
                     .add(transmitter, signal);
         }

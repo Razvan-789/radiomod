@@ -15,7 +15,13 @@ public record SyncSpectrumPayload(int band, int centerKhz, int spanKhz, int band
         int noiseTenths, int capturedTenths, int overheadBlocks, List<Carrier> carriers,
         boolean signalPresent, int tunedSignalTenths, int snrTenths,
         String audioUrl, String sourceUrl, RdsReading rds, String serviceInfo,
-        List<Service> services, int adsbContacts) implements CustomPacketPayload {
+        List<Service> services, int adsbContacts, int multipathTenths,
+        int speedTenths, int dabCorrection, boolean digitalAudio, FmPlusReading fmPlus,
+        int fmMpxSnrTenths) implements CustomPacketPayload {
+    public static final int NO_FM_MPX = Short.MIN_VALUE;
+    public record FmPlusReading(boolean present, boolean locked, int bits, int signalTenths, int snrTenths, int minimumSnrTenths) {
+        public static final FmPlusReading EMPTY = new FmPlusReading(false, false, 2, -1200, 0, 40);
+    }
     public record Carrier(int frequencyKhz, int widthKhz, int signalTenths, int kind) { }
     public record Service(String label, String detail, boolean selected) { }
     public record RdsReading(boolean present, boolean decoded, int berPercent,
@@ -55,6 +61,13 @@ public record SyncSpectrumPayload(int band, int centerKhz, int spanKhz, int band
             b.writeBoolean(service.selected);
         }
         b.writeByte(Math.clamp(p.adsbContacts, 0, 64));
+        b.writeShort(Math.clamp(p.multipathTenths, 0, 100));
+        b.writeShort(Math.clamp(p.speedTenths, 0, 10_000));
+        b.writeByte(Math.clamp(p.dabCorrection, 0, 3));
+        b.writeBoolean(p.digitalAudio);
+        b.writeBoolean(p.fmPlus.present); b.writeBoolean(p.fmPlus.locked); b.writeByte(p.fmPlus.bits);
+        b.writeShort(p.fmPlus.signalTenths); b.writeShort(p.fmPlus.snrTenths); b.writeShort(p.fmPlus.minimumSnrTenths);
+        b.writeShort(p.fmMpxSnrTenths);
     }
 
     private static SyncSpectrumPayload read(ByteBuf b) {
@@ -84,8 +97,16 @@ public record SyncSpectrumPayload(int band, int centerKhz, int spanKhz, int band
                 ByteBufCodecs.stringUtf8(256).decode(b), ByteBufCodecs.stringUtf8(256).decode(b), b.readBoolean()));
         int adsbContacts = b.readUnsignedByte();
         if (adsbContacts > 64) throw new IllegalArgumentException("Invalid ADS-B contact count");
+        int multipath = b.readUnsignedShort(), speed = b.readUnsignedShort(), correction = b.readUnsignedByte();
+        if (multipath > 100 || speed > 10_000 || correction > 3)
+            throw new IllegalArgumentException("Invalid spectrum environment");
+        boolean digitalAudio = b.readBoolean();
+        FmPlusReading plus = new FmPlusReading(b.readBoolean(), b.readBoolean(), b.readUnsignedByte(), b.readShort(), b.readShort(), b.readShort());
+        if (plus.bits != 1 && plus.bits != 2 && plus.bits != 4 && plus.bits != 6 && plus.bits != 8)
+            throw new IllegalArgumentException("Invalid FM+ modulation");
         return new SyncSpectrumPayload(band, center, span, bandwidth, noise, captured, overhead,
-                List.copyOf(carriers), signal, tuned, snr, audio, source, rds, info, List.copyOf(services), adsbContacts);
+                List.copyOf(carriers), signal, tuned, snr, audio, source, rds, info,
+                List.copyOf(services), adsbContacts, multipath, speed, correction, digitalAudio, plus, b.readShort());
     }
 
     @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }

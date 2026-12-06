@@ -1,6 +1,9 @@
 package com.radiomod.menu;
 
 import com.radiomod.Radio;
+import com.radiomod.blockentity.WebserverBlockEntity;
+import com.radiomod.network.SyncSpectrumPayload;
+import net.minecraft.core.BlockPos;
 import com.radiomod.signal.DabChannel;
 import com.radiomod.signal.SpectrumAnalyserState;
 import net.minecraft.world.entity.player.Inventory;
@@ -10,15 +13,31 @@ import net.minecraft.world.item.ItemStack;
 
 public class SpectrumAnalyserMenu extends AbstractContainerMenu {
     private final Player owner;
+    private final BlockPos laptopPos;
 
     public SpectrumAnalyserMenu(int id, Inventory inventory) {
+        this(id, inventory, null);
+    }
+
+    public SpectrumAnalyserMenu(int id, Inventory inventory, BlockPos laptopPos) {
         super(Radio.SPECTRUM_ANALYSER_MENU.get(), id);
+        this.laptopPos = laptopPos;
         owner = inventory.player;
     }
 
     @Override public boolean clickMenuButton(Player player, int id) {
-        if (player != owner || !SpectrumAnalyserState.hasAnalyser(player)) return false;
-        SpectrumAnalyserState.Settings s = SpectrumAnalyserState.settings(player);
+        if (player != owner || !stillValid(player)) return false;
+        var laptop = laptop();
+        if (id == 7 && laptop != null) {
+            returnToLaptop();
+            return true;
+        }
+        boolean updated = changeSettings(laptop == null ? SpectrumAnalyserState.settings(player) : laptop.spectrumSettings(), id);
+        if (updated && laptop != null) laptop.setChanged();
+        return updated;
+    }
+
+    private static boolean changeSettings(SpectrumAnalyserState.Settings s, int id) {
         int band = s.band;
         switch (id) {
             case 1, 2 -> {
@@ -57,10 +76,26 @@ public class SpectrumAnalyserMenu extends AbstractContainerMenu {
         return true;
     }
 
-    @Override public boolean stillValid(Player player) { return SpectrumAnalyserState.hasAnalyser(player); }
+    public boolean laptopMode() { return laptopPos != null; }
+    private WebserverBlockEntity laptop() {
+        return laptopPos != null && owner.level().getBlockEntity(laptopPos) instanceof WebserverBlockEntity server
+                && server.laptop() ? server : null;
+    }
+
+    public SyncSpectrumPayload sample() { return SpectrumAnalyserState.sample(owner, laptop()); }
+
+    public void returnToLaptop() {
+        if (laptop() != null && stillValid(owner))
+            WebTabletMenu.openLaptop(owner, laptopPos);
+    }
+
+    @Override public boolean stillValid(Player player) {
+        return laptopPos == null ? SpectrumAnalyserState.hasAnalyser(player)
+                : laptop() != null && player.distanceToSqr(laptopPos.getCenter()) <= 64;
+    }
     @Override public ItemStack quickMoveStack(Player player, int index) { return ItemStack.EMPTY; }
     @Override public void removed(Player player) {
         super.removed(player);
-        if (!player.level().isClientSide()) SpectrumAnalyserState.clearRds(player);
+        if (!player.level().isClientSide() && laptopPos == null) SpectrumAnalyserState.clearRds(player);
     }
 }

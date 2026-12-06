@@ -36,6 +36,15 @@ public class TransmitterScreen extends AbstractContainerScreen<TransmitterMenu> 
         int top = topPos;
         int applyX = left + imageWidth - 68;
         int inputWidth = imageWidth - 228;
+        Button plusButton = addRenderableWidget(Button.builder(Component.literal("FM+ / eFM+"), b -> {
+            if (menu.fmPlus().enabled) {
+                saveStreamIfEdited();
+                minecraft.setScreen(new FmPlusScreen(this, menu));
+            }
+        }).bounds(left + imageWidth - 190, top + 34, 94, 18).build());
+        plusButton.setTooltip(Tooltip.create(Component.literal(menu.fmPlus().enabled
+                ? "Configure digital sidebands and audio services."
+                : "Install an FM+ or eFM+ upgrade by right-clicking this transmitter with the upgrade item.")));
 
         addRenderableWidget(Button.builder(Component.literal("X"), button -> onClose())
                 .bounds(left + imageWidth - 29, top + 8, 18, 18).build());
@@ -131,7 +140,7 @@ public class TransmitterScreen extends AbstractContainerScreen<TransmitterMenu> 
     protected void renderLabels(GuiGraphics guiGraphics, int mouseX, int mouseY) {
         guiGraphics.drawString(font, imageWidth < 350 ? "FM TX" : "FM TRANSMITTER", 13, 13, TransmitterUi.TEXT, false);
         TransmitterUi.status(guiGraphics, font,
-                menu.hasAntennaConnected() ? "Antenna connected" : "Antenna missing", 16, 38,
+                menu.hasAntennaConnected() ? "Antenna OK" : "No antenna", 16, 38,
                 menu.hasAntennaConnected());
         TransmitterUi.status(guiGraphics, font, menu.isRdsEnabled() ? "RDS on" : "RDS off",
                 imageWidth - 88, 38, menu.isRdsEnabled());

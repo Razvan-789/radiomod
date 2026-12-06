@@ -179,8 +179,7 @@ public class DabTransmitterBlockEntity extends BlockEntity {
 
     public void setErrorCorrection(DabErrorCorrection errorCorrection) {
         DabServerBlockEntity.DabEnsembleDefinition mux = resolveLinkedMux();
-        if (mux != null && mux.stations().stream().mapToInt(DabServerBlockEntity.DabStationDefinition::bitrateKbps).sum()
-                > errorCorrection.getMuxCapacityKbps()) {
+        if (mux != null && mux.capacityUnits(errorCorrection) > DabServerBlockEntity.MUX_CAPACITY_UNITS) {
             return;
         }
         this.errorCorrection = errorCorrection;
@@ -353,8 +352,7 @@ public class DabTransmitterBlockEntity extends BlockEntity {
     @Nullable
     public DabServerBlockEntity.DabEnsembleDefinition resolveBroadcastMux() {
         DabServerBlockEntity.DabEnsembleDefinition mux = resolveLinkedMux();
-        if (mux == null || mux.stations().stream().mapToInt(DabServerBlockEntity.DabStationDefinition::bitrateKbps).sum()
-                > errorCorrection.getMuxCapacityKbps()) {
+        if (mux == null || mux.capacityUnits(errorCorrection) > DabServerBlockEntity.MUX_CAPACITY_UNITS) {
             return null;
         }
         return mux;

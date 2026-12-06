@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.player.Player;
@@ -22,40 +23,44 @@ public final class TechnisatReception {
         if (scanned.isEmpty()) return List.of();
         List<DabSfnReception.Group> groups = DabSfnReception.scan(player,
                 SignalMath.countOverheadBlocks(player.level(), player.position()), 0);
-        return visible(scanned, groups, 0.0, SignalMath.calculateNoiseFloorDbuv(player.position()));
+        return visible(scanned, groups, false, 0.0, SignalMath.calculateNoiseFloorDbuv(player.position()), player, "technisat");
     }
 
     public static List<Dx3Station> visible(TechnisatReceiverBlockEntity receiver,
                                            List<Dx3Station> scanned) {
+        return visible(receiver, scanned, null, "");
+    }
+
+    public static List<Dx3Station> visible(TechnisatReceiverBlockEntity receiver,
+            List<Dx3Station> scanned, Player viewer, String radioType) {
         if (scanned.isEmpty() || receiver.getLevel() == null) return List.of();
         Vec3 point = receiver.receptionPoint();
         List<DabSfnReception.Group> groups = DabSfnReception.scan(receiver.getLevel(), point,
                 SignalMath.countOverheadBlocks(receiver.getLevel(), point), 0, false,
                 receiver.getAntennaPos(), receiver.getBlockPos());
-        if (receiver instanceof PureBugBlockEntity)
-            groups = groups.stream().filter(group -> group.transmitter().getDabVersion() == DabVersion.DAB).toList();
-        return visible(scanned, groups, receiver.receiverLossDb(),
-                SignalMath.calculateNoiseFloorDbuv(point));
+        return visible(scanned, groups, receiver instanceof PureBugBlockEntity, receiver.receiverLossDb(),
+                SignalMath.calculateNoiseFloorDbuv(point), viewer, radioType);
     }
 
     private static List<Dx3Station> visible(List<Dx3Station> scanned,
-                                             List<DabSfnReception.Group> groups, double loss,
-                                             double noise) {
+                                             List<DabSfnReception.Group> groups, boolean legacyOnly, double loss,
+                                             double noise, Player viewer, String radioType) {
         return scanned.stream().map(station -> groups.stream().map(group -> {
             if (!station.dab() || group.ensemble() == null
                     || DabChannel.nearestIndexForFrequencyKhz(group.frequencyKhz()) != station.tuning()
                     || !Dx3Catalog.limit(group.ensemble().name(), 64).equals(station.mux())) return (Dx3Station) null;
             double signal = group.signalDbuv() - loss;
             double snr = loss == 0.0 ? group.snrDb() : SignalMath.calculateDabSnrDb(signal, noise);
-            if (signal < group.transmitter().getErrorCorrection().getMinimumSignalDbuv()
-                    || snr < group.transmitter().getErrorCorrection().getThresholdSnrDb() + 1.8) return null;
             return group.ensemble().stations().stream()
-                    .filter(service -> service.sid().equalsIgnoreCase(station.sid()))
+                    .filter(service -> service.sid().equalsIgnoreCase(station.sid())
+                            && service.protection(group.transmitter()).decodeState(signal, snr) > 0
+                            && (!legacyOnly || service.version(group.transmitter()) == DabVersion.DAB))
                     .findFirst().map(service -> new Dx3Station(true, station.tuning(), station.sid(),
                             station.mux(), station.label(), station.sortName(), station.detail(),
-                            Dx3Catalog.motPixels(service.motPng(), 16))).orElse(null);
-        }).filter(java.util.Objects::nonNull).findFirst().orElse(null))
-                .filter(java.util.Objects::nonNull).toList();
+                            viewer == null ? null : DabArtwork.thumbnail(viewer, radioType, group.ensemble(), service)))
+                    .orElse(null);
+        }).filter(Objects::nonNull).findFirst().orElse(null))
+                .filter(Objects::nonNull).toList();
     }
 
     public static List<Dx3Station> scanDrm(Player player) {

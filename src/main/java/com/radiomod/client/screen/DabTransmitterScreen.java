@@ -111,10 +111,12 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         errorCorrectionButton = addRenderableWidget(Button.builder(errorCorrectionLabel(),
                 button -> sendButton(DabTransmitterMenu.BUTTON_ERROR_CORRECTION_NEXT))
                 .bounds(left + 16, top + 198, halfWidth, 20).build());
+        errorCorrectionButton.setTooltip(Tooltip.create(Component.literal("Fallback protection for older services. Set individual protection in the DAB Server.")));
         ensembleControls.add(errorCorrectionButton);
         versionButton = addRenderableWidget(Button.builder(versionLabel(),
                 button -> sendButton(DabTransmitterMenu.BUTTON_DAB_VERSION_NEXT))
                 .bounds(left + 24 + halfWidth, top + 198, halfWidth, 20).build());
+        versionButton.setTooltip(Tooltip.create(Component.literal("Default codec for new services and older services without a codec set.")));
         ensembleControls.add(versionButton);
         int serverButtonWidth = (imageWidth - 48) / 3;
         previousServerButton = addRenderableWidget(Button.builder(Component.literal("PREV SERVER"),

@@ -1,7 +1,9 @@
 package com.radiomod.client.screen;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import com.radiomod.Config;
 import com.radiomod.client.SpectrumAnalyserAudio;
+import com.radiomod.client.SpectrumConstellation;
 import com.radiomod.menu.SpectrumAnalyserMenu;
 import com.radiomod.network.SyncSpectrumPayload;
 import com.radiomod.signal.DabChannel;
@@ -54,7 +56,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
     private final double[] levels = new double[BINS];
     private final double[][] waterfall = new double[ROWS][BINS];
     private final double[][] waterfallEcho = new double[ROWS][BINS];
-    private final double[][] echoPositions = new double[64][4];
+    private final double[][] echoPositions = new double[64][];
     private final boolean[] waterfallValid = new boolean[ROWS];
     private static Integer savedUpperLimit, savedLowerLimit;
     private EditBox frequencyInput, upperInput, lowerInput;
@@ -65,6 +67,8 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
     private long nextAdsbBurstAt, adsbBurstUntil;
     private int lastBand = -1, lastCenter, lastSpan;
     private boolean compact;
+    private boolean showMpx;
+    private Button mpxButton;
     private DynamicTexture spectrumTexture, waterfallTexture;
     private ResourceLocation spectrumId, waterfallId;
 
@@ -79,8 +83,31 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
         compact = imageWidth < 680;
         super.init();
         int x = leftPos, y = topPos;
+        if (menu.laptopMode()) {
+            SpectrumAnalyserState.clearClient();
+            addRenderableWidget(Button.builder(Component.literal("Apps"), b -> click(7))
+                    .bounds(x + imageWidth - 213, y + 8, 44, 18).build());
+        }
         addRenderableWidget(Button.builder(Component.literal("X"), b -> onClose())
                 .bounds(x + imageWidth - 29, y + 8, 20, 18).build());
+        addRenderableWidget(Button.builder(Component.literal(SpectrumConstellation.pinned()
+                ? "UNPIN CONST" : "PIN CONST"), b -> {
+            SpectrumConstellation.togglePinned();
+            b.setMessage(Component.literal(SpectrumConstellation.pinned() ? "UNPIN CONST" : "PIN CONST"));
+        }).bounds(x + imageWidth - 117, y + 8, 82, 18).build());
+        mpxButton = addRenderableWidget(Button.builder(Component.literal(showMpx ? "RF" : "MPX"), button -> {
+            showMpx = !showMpx;
+            button.setMessage(Component.literal(showMpx ? "RF" : "MPX"));
+        }).bounds(x + imageWidth - 163, y + 8, 40, 18)
+                .tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
+                        "Switch between RF and the simulated FM multiplex spectrum."))).build());
+        if (compact) {
+            addRenderableWidget(RadioVolumeSlider.local(x + imageWidth - 94, y + 28,
+                    86, 14, Config.SPECTRUM_VOLUME));
+        } else {
+            addRenderableWidget(RadioVolumeSlider.local(x + imageWidth - 113, y + imageHeight - 55,
+                    105, 18, Config.SPECTRUM_VOLUME));
+        }
         int controlY = y + imageHeight - 30;
         int step = compact ? (imageWidth - 16) / 6 : 0;
         addRenderableWidget(Button.builder(Component.literal("TUNE -"), b -> click(1))
@@ -171,6 +198,8 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
     }
 
     @Override public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (getFocused() instanceof RadioVolumeSlider && (keyCode == GLFW.GLFW_KEY_LEFT
+                || keyCode == GLFW.GLFW_KEY_RIGHT)) return super.keyPressed(keyCode, scanCode, modifiers);
         boolean textFocused = frequencyInput.isFocused() || upperInput.isFocused() || lowerInput.isFocused();
         if (textFocused && minecraft != null
                 && minecraft.options.keyInventory.matches(keyCode, scanCode)) return true;
@@ -192,14 +221,17 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
 
     @Override protected void containerTick() {
         super.containerTick();
-        SpectrumAnalyserAudio.playScreen(minecraft, SpectrumAnalyserState.freshClient());
+        var sample = SpectrumAnalyserState.freshClient();
+        if (menu.laptopMode() && sample != null && sample.serviceInfo().equals(SpectrumAnalyserState.ANTENNA_REQUIRED)) {
+            com.radiomod.client.WebTabletAudio.get().stop();
+        } else SpectrumAnalyserAudio.playScreen(minecraft, sample);
     }
 
     @Override public boolean mouseClicked(double mouseX, double mouseY, int button) {
         SyncSpectrumPayload p = SpectrumAnalyserState.freshClient();
         int sx = leftPos + 52, sy = topPos + 42, sw = imageWidth - 70;
         int spectrumH = Math.max(55, (imageHeight - (compact ? 125 : 100)) * 52 / 100);
-        if (button == 0 && p != null && p.band() == 1 && !p.services().isEmpty()) {
+        if (button == 0 && p != null && !p.services().isEmpty()) {
             int listTop = topPos + 42 + spectrumH + 27;
             int listLeft = leftPos + imageWidth - 192;
             int row = (int) (mouseY - listTop - 22) / 13;
@@ -210,7 +242,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
                 return true;
             }
         }
-        if (button == 0 && p != null && mouseX >= sx && mouseX < sx + sw
+        if (button == 0 && p != null && !isMpx(p) && mouseX >= sx && mouseX < sx + sw
                 && mouseY >= sy && mouseY < sy + spectrumH) {
             double fraction = (mouseX - sx) / sw;
             int khz = (int)Math.round(p.centerKhz() + (fraction - 0.5) * p.spanKhz());
@@ -229,7 +261,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
 
     @Override public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         SyncSpectrumPayload p = SpectrumAnalyserState.freshClient();
-        if (p != null && p.band() == 1 && mouseX >= leftPos + imageWidth - 196
+        if (p != null && !p.services().isEmpty() && mouseX >= leftPos + imageWidth - 196
                 && mouseX < leftPos + imageWidth - 14 && mouseY >= topPos + 42 + Math.max(55,
                 (imageHeight - (compact ? 125 : 100)) * 52 / 100) + 27) {
             serviceScroll = Math.clamp(serviceScroll + (scrollY < 0 ? 1 : -1), 0,
@@ -272,17 +304,12 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
         double[] row = waterfall[waterfallHead];
         double[] echoRow = waterfallEcho[waterfallHead];
         int overhead = Math.min(24, p.overheadBlocks());
-        int echoCount = overhead == 0 ? 0 : 2 + Math.min(2, overhead / 8);
-        if (echoCount > 0) {
-            for (int carrierIndex = 0; carrierIndex < p.carriers().size(); carrierIndex++) {
-                SyncSpectrumPayload.Carrier carrier = p.carriers().get(carrierIndex);
-                if (carrier.kind() == 0) continue;
-                double halfWidth = carrier.widthKhz() / 2.0;
-                double speed = 0.000065 + (carrier.frequencyKhz() % 7) * 0.000006;
-                for (int echo = 0; echo < echoCount; echo++) {
-                    double phase = (now * speed + carrier.frequencyKhz() * 0.000371 + echo * 0.37) % 1.0;
-                    echoPositions[carrierIndex][echo] = carrier.frequencyKhz() - halfWidth
-                            + phase * carrier.widthKhz();
+        if (overhead > 0) {
+            for (int index = 0; index < p.carriers().size(); index++) {
+                var carrier = p.carriers().get(index);
+                if (carrier.kind() == 1 || carrier.kind() == 2) {
+                    echoPositions[index] = DigitalSpectrumShape.echoPositions(
+                            carrier.frequencyKhz(), carrier.widthKhz(), overhead, now);
                 }
             }
         }
@@ -294,9 +321,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
             double echoStrength = 0;
             for (int carrierIndex = 0; carrierIndex < p.carriers().size(); carrierIndex++) {
                 SyncSpectrumPayload.Carrier c = p.carriers().get(carrierIndex);
-                double delta = Math.abs(frequency - c.frequencyKhz());
-                // A carrier between two display samples must still reach its measured peak.
-                double sampledDelta = Math.max(0, delta - binWidth * 0.5);
+                double sampledDelta = DigitalSpectrumShape.sampledOffset(frequency, c.frequencyKhz(), binWidth);
                 double half = Math.max(1, c.widthKhz() / 2.0);
                 double strength = c.signalTenths() / 10.0;
                 double shape;
@@ -318,23 +343,14 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
                             ? 0.72 + 0.25 * Math.pow(Math.cos(sampledDelta * 0.045), 2) : 0.0;
                 } else {
                     // DAB and DRM have flat occupied bandwidth with steep skirts.
-                    shape = sampledDelta <= half * 0.92 ? 1.0
-                            : Math.exp(-Math.pow((sampledDelta - half * 0.92) / (half * 0.07), 2));
+                    shape = DigitalSpectrumShape.envelope(sampledDelta, half);
                 }
                 shape = Math.clamp(shape, 0, 1);
                 carrierPeak |= shape >= 0.95;
                 double multipath = 0;
-                if (echoCount > 0 && (c.kind() == 1 || c.kind() == 2) && strength > floor + 3 && sampledDelta <= half) {
-                    for (int echo = 0; echo < echoCount; echo++) {
-                        boolean hole = (echo & 1) == 0;
-                        double spikeWidth = Math.max(binWidth * (hole ? 1.3 : 0.9),
-                                c.widthKhz() * (hole ? 0.055 : 0.035));
-                        double distance = Math.abs(frequency - echoPositions[carrierIndex][echo]);
-                        double ridge = Math.max(0, 1 - distance / spikeWidth);
-                        double effect = (hole ? -(4.0 + overhead * 0.25)
-                                : 2.5 + overhead * 0.16) * ridge * ridge;
-                        if (Math.abs(effect) > Math.abs(multipath)) multipath = effect;
-                    }
+                if (overhead > 0 && (c.kind() == 1 || c.kind() == 2) && strength > floor + 3 && sampledDelta <= half) {
+                    multipath = DigitalSpectrumShape.multipath(frequency, binWidth, c.widthKhz(),
+                            overhead, echoPositions[carrierIndex]);
                 }
                 double candidate = floor + (strength - floor) * shape
                         + Math.clamp(random.nextGaussian() * (c.kind() == 0 ? 0.9 : 0.6), -2, 2)
@@ -460,46 +476,122 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
         int sx = x + 52, sw = imageWidth - 70;
         int sy = y + 42, spectrumH = Math.max(55, (imageHeight - (compact ? 125 : 100)) * 52 / 100);
         int wy = sy + spectrumH + 27, wh = Math.max(15, y + imageHeight - (compact ? 90 : 66) - wy);
+        mpxButton.active = p != null && p.band() == 0;
         if (p == null) return;
         advance(p);
-        if (spectrumId != null)
-            g.blit(spectrumId, sx, sy, sw, spectrumH, 0f, 0f,
-                    SPECTRUM_WIDTH, SPECTRUM_HEIGHT, SPECTRUM_WIDTH, SPECTRUM_HEIGHT);
-        for (int n = 0; n <= 4; n++) {
-            int gy = sy + n * spectrumH / 4;
-            g.fill(sx, gy, sx + sw, gy + 1, 0x664C566A);
-        }
-        for (int n = 0; n <= 8; n++) {
-            int gx = sx + n * sw / 8;
-            g.fill(gx, sy, gx + 1, sy + spectrumH, 0x664C566A);
-        }
-        int selectLeft = sx + (int)((0.5 - p.bandwidthKhz() / (2.0 * p.spanKhz())) * sw);
-        int selectRight = sx + (int)((0.5 + p.bandwidthKhz() / (2.0 * p.spanKhz())) * sw);
-        g.fill(sx + sw / 2, sy, sx + sw / 2 + 1, sy + spectrumH, 0xB9FFD343);
-        for (int dash = sy; dash < sy + spectrumH; dash += 7) {
-            g.fill(selectLeft, dash, selectLeft + 1, Math.min(dash + 4, sy + spectrumH), 0xB9FFD343);
-            g.fill(selectRight, dash, selectRight + 1, Math.min(dash + 4, sy + spectrumH), 0xB9FFD343);
+        if (isMpx(p)) {
+            renderMpx(g, p, sx, sy, sw, spectrumH);
+        } else {
+            if (spectrumId != null)
+                g.blit(spectrumId, sx, sy, sw, spectrumH, 0f, 0f,
+                        SPECTRUM_WIDTH, SPECTRUM_HEIGHT, SPECTRUM_WIDTH, SPECTRUM_HEIGHT);
+            for (int n = 0; n <= 4; n++) {
+                int gy = sy + n * spectrumH / 4;
+                g.fill(sx, gy, sx + sw, gy + 1, 0x664C566A);
+            }
+            for (int n = 0; n <= 8; n++) {
+                int gx = sx + n * sw / 8;
+                g.fill(gx, sy, gx + 1, sy + spectrumH, 0x664C566A);
+            }
+            int selectLeft = sx + (int)((0.5 - p.bandwidthKhz() / (2.0 * p.spanKhz())) * sw);
+            int selectRight = sx + (int)((0.5 + p.bandwidthKhz() / (2.0 * p.spanKhz())) * sw);
+            g.fill(sx + sw / 2, sy, sx + sw / 2 + 1, sy + spectrumH, 0xB9FFD343);
+            for (int dash = sy; dash < sy + spectrumH; dash += 7) {
+                g.fill(selectLeft, dash, selectLeft + 1, Math.min(dash + 4, sy + spectrumH), 0xB9FFD343);
+                g.fill(selectRight, dash, selectRight + 1, Math.min(dash + 4, sy + spectrumH), 0xB9FFD343);
+            }
+            double start = p.centerKhz() - p.spanKhz() / 2.0;
+            int markerY = sy + spectrumH - 9;
+            for (Marker marker : MARKERS) {
+                if (marker.to <= start || marker.from >= start + p.spanKhz()) continue;
+                int from = sx + (int) Math.round((Math.max(start, marker.from) - start) * sw / p.spanKhz());
+                int to = sx + (int) Math.round((Math.min(start + p.spanKhz(), marker.to) - start) * sw / p.spanKhz());
+                g.fill(from, markerY, Math.max(from + 1, to), markerY + 2, 0xFFFF2828);
+                int labelWidth = font.width(marker.label);
+                if (to - from >= labelWidth + 14) {
+                    int tabLeft = (from + to - labelWidth - 12) / 2;
+                    g.fill(tabLeft, markerY - 7, tabLeft + labelWidth + 12, markerY + 7, 0xFFFF2828);
+                    g.drawString(font, marker.label, tabLeft + 6, markerY - 5, 0xFFFFFFFF, false);
+                }
+            }
         }
         if (waterfallId != null) g.blit(waterfallId, sx, wy, sw, wh, 0f, 0f, BINS, ROWS, BINS, ROWS);
         g.fill(sx + sw / 2, wy, sx + sw / 2 + 1, wy + wh, 0x88FFD343);
-        double start = p.centerKhz() - p.spanKhz() / 2.0;
-        int markerY = sy + spectrumH - 9;
-        for (Marker marker : MARKERS) {
-            if (marker.to <= start || marker.from >= start + p.spanKhz()) continue;
-            int from = sx + (int) Math.round((Math.max(start, marker.from) - start) * sw / p.spanKhz());
-            int to = sx + (int) Math.round((Math.min(start + p.spanKhz(), marker.to) - start) * sw / p.spanKhz());
-            g.fill(from, markerY, Math.max(from + 1, to), markerY + 2, 0xFFFF2828);
-            int labelWidth = font.width(marker.label);
-            if (to - from >= labelWidth + 14) {
-                int tabLeft = (from + to - labelWidth - 12) / 2;
-                g.fill(tabLeft, markerY - 7, tabLeft + labelWidth + 12, markerY + 7, 0xFFFF2828);
-                g.drawString(font, marker.label, tabLeft + 6, markerY - 5, 0xFFFFFFFF, false);
-            }
-        }
-        if (p.band() == 1 && !p.services().isEmpty()) {
+        if (!p.services().isEmpty()) {
             int lx = x + imageWidth - 192;
             g.fill(lx - 4, wy + 2, right - 14, Math.min(wy + wh, wy + 27 + Math.min(8, p.services().size()) * 13), 0xEB071321);
         }
+        if (SpectrumConstellation.supported(p) && wh >= 65)
+            SpectrumConstellation.render(g, minecraft, p, sx + 7, wy + 7,
+                    Math.min(145, sw / 3), Math.min(110, wh - 12));
+    }
+
+    private boolean isMpx(SyncSpectrumPayload sample) {
+        return showMpx && sample.band() == 0;
+    }
+
+    private void renderMpx(GuiGraphics g, SyncSpectrumPayload sample, int x, int y, int width, int height) {
+        int plotTop = y + 20;
+        int bottom = y + height;
+        boolean carrier = sample.fmMpxSnrTenths() != SyncSpectrumPayload.NO_FM_MPX;
+        double quality = carrier ? Math.clamp((sample.fmMpxSnrTenths() / 10.0 + 4) / 44, 0, 1) : 0;
+        double floor = carrier ? -54 - 23 * quality : -55;
+        double time = (System.nanoTime() % 120_000_000_000L) / 1_000_000_000.0;
+        g.fill(x, y, x + width, bottom, 0xFF07121C);
+        for (int db = 0; db >= -80; db -= 20) {
+            int gy = plotTop - db * (bottom - plotTop - 1) / 80;
+            g.fill(x, gy, x + width, gy + 1, 0xFF243848);
+            g.drawString(font, Integer.toString(db), x - 25, gy - 4, 0xFF9FA8B8, false);
+        }
+        for (int khz = 0; khz <= 64; khz += 16) {
+            int gx = x + khz * (width - 1) / 64;
+            g.fill(gx, plotTop, gx + 1, bottom, 0xFF243848);
+            String tick = khz == 64 ? "64 kHz" : Integer.toString(khz);
+            g.drawString(font, tick, Math.min(gx, x + width - font.width(tick)), bottom + 4, 0xFFAFB7C7, false);
+        }
+        int bins = Math.min(256, width);
+        int previousY = bottom - 1;
+        for (int i = 0; i < bins; i++) {
+            double frequency = i * 64.0 / (bins - 1);
+            double ripple = 2 * Math.sin(frequency * 14 + time * 6) + Math.sin(frequency * 31 - time * 11);
+            double level = floor + ripple;
+            int color = 0xFF8196AB;
+            if (carrier) {
+                double fade = (1 - quality) * 43;
+                double audio = audioEnvelope(frequency, time) - fade;
+                double stereo = audioEnvelope(Math.abs(frequency - 38), time + 1.7) - fade - 12;
+                if (audio > level) { level = audio; color = 0xFF77E2FF; }
+                if (stereo > level) { level = stereo; color = 0xFF77E2FF; }
+                double pilotOffset = Math.max(0, Math.abs(frequency - 19) - 32.0 / (bins - 1));
+                double pilot = -20 - fade - 230 * pilotOffset * pilotOffset;
+                if (pilot > level) { level = pilot; color = 0xFFFFD76C; }
+                double rds = -33 - fade - 11 * Math.pow(frequency - 57, 2);
+                if (sample.rds().present() && rds > level) { level = rds; color = 0xFFF690D9; }
+            }
+            int py = plotTop + (int) Math.round(Math.clamp(-level / 80, 0, 1) * (bottom - plotTop - 1));
+            if (i == 0) previousY = py;
+            g.fill(x + i * width / bins, Math.min(py, previousY), x + (i + 1) * width / bins,
+                    Math.max(py, previousY) + 1, color);
+            previousY = py;
+        }
+        g.drawString(font, "MPX · simulated · relative dB", x + 4, y + 4, 0xFFE6F4FF, false);
+        if (carrier) {
+            mpxLabel(g, "Audio", 10, x, y, width, 0xFF77E2FF);
+            mpxLabel(g, "19 kHz pilot", 25, x, y, width, 0xFFFFD76C);
+            mpxLabel(g, "Stereo L−R", 41, x, y, width, 0xFF77E2FF);
+            if (sample.rds().present()) mpxLabel(g, "57 kHz RDS", 56, x, y, width, 0xFFF690D9);
+        }
+    }
+
+    private static double audioEnvelope(double frequency, double time) {
+        if (frequency < .1 || frequency > 15) return -120;
+        return -13 - 1.25 * frequency + 4 * Math.sin(frequency * 2.2 + time * 4.1)
+                + 3 * Math.sin(frequency * 5.1 - time * 2.3) - 14 * Math.max(0, frequency - 14);
+    }
+
+    private void mpxLabel(GuiGraphics g, String label, int khz, int x, int y, int width, int color) {
+        if (width < 300) return;
+        g.drawCenteredString(font, label, x + khz * width / 64, y + 10, color);
     }
 
     @Override protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
@@ -509,10 +601,8 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
                 0xFFB8C9DA, false);
         g.drawString(font, compact ? "LO" : "LOWER dBuV", compact ? 82 : 172, rangeY + 6,
                 0xFFB8C9DA, false);
-        if (!rangeError.isEmpty()) g.drawString(font, rangeError, compact ? 8 : imageWidth - 245,
+        if (!rangeError.isEmpty()) g.drawString(font, rangeError, compact ? 8 : 440,
                 imageHeight - (compact ? 55 : 44), 0xFFFF8C83, false);
-        else if (!compact) g.drawString(font, "ARROWS: TUNE", imageWidth - 125,
-                imageHeight - 44, 0xFFA5A8AC, false);
         SyncSpectrumPayload p = SpectrumAnalyserState.freshClient();
         if (p == null) {
             g.drawString(font, "Waiting for RF readings...", 54, 51, 0xFFB8C3D4, false);
@@ -529,32 +619,35 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
             g.drawString(font, String.format(Locale.ROOT, "%s  %.3f MHz   SPAN %.3f MHz   BW %d kHz",
                     band, p.centerKhz() / 1000.0, p.spanKhz() / 1000.0, p.bandwidthKhz()),
                     152, 13, 0xFFDAE6FF, false);
-            g.drawString(font, String.format(Locale.ROOT, "RF %.1f dBuV  NOISE %.1f dBuV",
-                    p.capturedTenths() / 10.0, p.noiseTenths() / 10.0),
+            g.drawString(font, String.format(Locale.ROOT, "RF %.1f dBuV  NOISE %.1f dBuV  MP %.1f  SPD %.0f",
+                    p.capturedTenths() / 10.0, p.noiseTenths() / 10.0,
+                    p.multipathTenths() / 10.0, p.speedTenths() / 10.0),
                     54, 31, 0xFFFFDD79, false);
             g.drawString(font, !p.audioUrl().isBlank() ? "AUDIO"
                     : p.signalPresent() ? "SIGNAL" : "STATIC",
                     imageWidth - 100, 31, 0xFFB7D7EE, false);
         }
-        if (p.band() == 0) renderRds(g, p.rds());
         int spectrumH = Math.max(55, (imageHeight - (compact ? 125 : 100)) * 52 / 100);
-        for (int n = 0; n <= 4; n++)
-            g.drawString(font, Integer.toString((int)Math.round(plotHigh(p)
-                            - n * (plotHigh(p) - plotLow(p)) / 4)),
-                    11, 38 + n * spectrumH / 4, 0xFF9FA8B8, false);
-        int axisY = 44 + spectrumH;
-        for (int n = 0; n <= 4; n++) {
-            double freq = (p.centerKhz() + (n - 2) * p.spanKhz() / 4.0) / 1000.0;
-            int px = 52 + n * (imageWidth - 70) / 4;
-            g.drawString(font, String.format(Locale.ROOT, "%.3f", freq), px - (n == 4 ? 32 : 0), axisY,
-                    0xFFAFB7C7, false);
+        if (!isMpx(p)) {
+            if (p.band() == 0) renderRds(g, p.rds());
+            for (int n = 0; n <= 4; n++)
+                g.drawString(font, Integer.toString((int)Math.round(plotHigh(p)
+                                - n * (plotHigh(p) - plotLow(p)) / 4)),
+                        11, 38 + n * spectrumH / 4, 0xFF9FA8B8, false);
+            int axisY = 44 + spectrumH;
+            for (int n = 0; n <= 4; n++) {
+                double freq = (p.centerKhz() + (n - 2) * p.spanKhz() / 4.0) / 1000.0;
+                int px = 52 + n * (imageWidth - 70) / 4;
+                g.drawString(font, String.format(Locale.ROOT, "%.3f", freq), px - (n == 4 ? 32 : 0), axisY,
+                        0xFFAFB7C7, false);
+            }
         }
         int waterfallY = 42 + spectrumH + 27;
         if (!p.serviceInfo().isBlank())
             g.drawString(font, font.plainSubstrByWidth(p.serviceInfo(),
-                            p.band() == 1 ? imageWidth - 265 : imageWidth - 80),
+                            !p.services().isEmpty() ? imageWidth - 265 : imageWidth - 80),
                     56, waterfallY + 5, 0xFFE6F4FF, true);
-        if (p.band() == 1 && !p.services().isEmpty()) {
+        if (!p.services().isEmpty()) {
             int lx = imageWidth - 192;
             g.drawString(font, "SERVICES (click to listen)", lx, waterfallY + 7, 0xFF95CBEF, false);
             serviceScroll = Math.clamp(serviceScroll, 0, Math.max(0, p.services().size() - 8));
@@ -610,6 +703,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
     }
 
     @Override public void removed() {
+        if (menu.laptopMode()) SpectrumAnalyserState.clearClient();
         super.removed();
         if (spectrumId != null) minecraft.getTextureManager().release(spectrumId);
         if (waterfallId != null) minecraft.getTextureManager().release(waterfallId);

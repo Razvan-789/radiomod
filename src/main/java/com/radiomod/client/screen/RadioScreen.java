@@ -89,7 +89,7 @@ public class RadioScreen extends AbstractContainerScreen<RadioMenu> {
     public RadioScreen(RadioMenu menu, Inventory playerInventory, Component title, boolean forceDigitalStyle) {
         super(menu, playerInventory, title);
         imageWidth = forceDigitalStyle ? 480 : 328;
-        imageHeight = forceDigitalStyle ? 264 : 210;
+        imageHeight = forceDigitalStyle ? 264 : 228;
         this.forceDigitalStyle = forceDigitalStyle;
     }
 
@@ -107,7 +107,7 @@ public class RadioScreen extends AbstractContainerScreen<RadioMenu> {
         } else {
             digitalScale = 1.0f;
             imageWidth = 328;
-            imageHeight = 210;
+            imageHeight = 228;
         }
         super.init();
         int left = leftPos;
@@ -211,6 +211,12 @@ public class RadioScreen extends AbstractContainerScreen<RadioMenu> {
                     .bounds(digitalX(438), digitalY(20), digitalSize(22), digitalSize(16)).build());
         }
 
+        if (digitalStyle) {
+            addRenderableWidget(RadioVolumeSlider.portable(digitalX(24), digitalY(246),
+                    digitalSize(116), digitalSize(14)));
+        } else {
+            addRenderableWidget(RadioVolumeSlider.portable(left + 18, top + 201, 114, 16));
+        }
         updateTabVisibility();
     }
 

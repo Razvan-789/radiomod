@@ -4,11 +4,16 @@ import com.radiomod.Radio;
 import com.radiomod.item.RadioItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 
 /** Fixed DAB-only speaker with a saved scan and no service following. */
 public class PureBugBlockEntity extends TechnisatReceiverBlockEntity {
     public PureBugBlockEntity(BlockPos pos, BlockState state) {
-        super(Radio.PURE_BUG_BLOCK_ENTITY.get(), pos, state);
+        this(Radio.PURE_BUG_BLOCK_ENTITY.get(), pos, state);
+    }
+
+    protected PureBugBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
+        super(type, pos, state);
     }
 
     @Override public int getRadioMode() { return RadioItem.MODE_DAB; }

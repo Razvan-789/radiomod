@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "radio:block/laptop"
+    },
+    "facing=east": {
+      "model": "radio:block/laptop",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "radio:block/laptop",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "radio:block/laptop",
+      "y": 270
+    }
+  }
+}

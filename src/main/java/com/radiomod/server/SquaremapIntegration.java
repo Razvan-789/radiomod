@@ -21,12 +21,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import javax.imageio.ImageIO;
@@ -52,7 +49,7 @@ public final class SquaremapIntegration {
     private static final Key SITES = Key.of("radio_sites");
     private static final int[] FM_THRESHOLDS = {5, 25, 50, 75};
     // Increase this when the contour sampling formula or stored geometry changes.
-    private static final int COVERAGE_CACHE_VERSION = 1;
+    private static final int COVERAGE_CACHE_VERSION = 2;
     private static final Color[] FM_COLORS = {new Color(30, 160, 226), new Color(51, 205, 108),
             new Color(255, 204, 44), new Color(244, 83, 62)};
     private static final String[] ICONS = {"tx-lo.png", "tx-lo-sel.png", "tx-med.png",
@@ -131,7 +128,7 @@ public final class SquaremapIntegration {
             if (world == null) continue;
             Layers layers = ensureLayers(world, dimension);
             layers.clear(world);
-            List<Tx> transmitters = scan(level, countries, assets);
+            List<Tx> transmitters = scan(level, countries);
             List<Site> sites = merge(level, dimension, transmitters);
             JsonObject jsonWorld = new JsonObject();
             jsonWorld.addProperty("dimension", dimension);
@@ -176,7 +173,7 @@ public final class SquaremapIntegration {
         return layers;
     }
 
-    private static List<Tx> scan(ServerLevel level, RegistryCountries countries, Path assets) throws IOException {
+    private static List<Tx> scan(ServerLevel level, RegistryCountries countries) {
         List<Tx> result = new ArrayList<>();
         for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
             BlockEntity be = level.getBlockEntity(pos);
@@ -191,17 +188,16 @@ public final class SquaremapIntegration {
                 DabServerBlockEntity.DabEnsembleDefinition mux = dab.resolveBroadcastMux();
                 List<Programme> programmes = new ArrayList<>();
                 if (mux != null) for (var station : mux.stations()) {
-                    boolean hasMot = (station.motPng() != null && station.motPng().length > 0)
-                            || !station.motUrl().isBlank();
+                    boolean hasMot = station.broadcastsMot();
                     String remarks = (hasMot
                             ? "MOT Slideshow" : "") + (station.dlsPlus()
                             ? (hasMot ? ", DLS+" : "DLS+") : "");
                     programmes.add(new Programme(station.label(), station.sid(), countries.countryFor(station.sid()),
-                            dab.getFrequencyKhz(), dab.getPowerW(), dab.getDabVersion().getLabel(),
-                            coverageLabel(pos, dab.getFrequencyKhz()), logoFor(assets, station), mux.name(),
-                            PtyNames.name(station.pty()), dab.getDabVersion().getLabel() + " / "
-                                    + dab.getDabVersion().getCodecLabel(), station.bitrateKbps(),
-                            dab.getErrorCorrection().getLabel(), remarks, publicHttpUrl(station.streamUrl()),
+                            dab.getFrequencyKhz(), dab.getPowerW(), station.version(dab).getLabel(),
+                            coverageLabel(pos, dab.getFrequencyKhz()), mux.spiRate() > 0 ? publicHttpUrl(station.logoUrl()) : "", mux.name(),
+                            PtyNames.name(station.pty()), station.version(dab).getLabel() + " / "
+                                    + station.version(dab).getCodecLabel(), station.audioKbps(dab),
+                            station.protection(dab).getLabel(), remarks, publicHttpUrl(station.streamUrl()),
                             !station.streamUrl().isBlank()));
                 }
                 result.add(new Tx(pos, "DAB", dab.getFrequencyKhz(), dab.getPowerW(), dab.hasAntennaConnected(),
@@ -250,21 +246,6 @@ public final class SquaremapIntegration {
     private static String coverageLabel(BlockPos pos, int frequencyKhz) {
         return "Radio coverage " + formatFrequency(frequencyKhz) + " MHz @ "
                 + pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
-    }
-
-    private static String logoFor(Path assets, DabServerBlockEntity.DabStationDefinition station) throws IOException {
-        byte[] png = station.motPng();
-        if (png == null || png.length == 0) return publicHttpUrl(station.motUrl());
-        try {
-            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png));
-            Path logos = assets.resolve("logos");
-            Files.createDirectories(logos);
-            Path file = logos.resolve(hash + ".png");
-            if (!Files.isRegularFile(file)) Files.write(file, png);
-            return "radio-map/logos/" + hash + ".png";
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 is unavailable", impossible);
-        }
     }
 
     private static String publicHttpUrl(String value) {

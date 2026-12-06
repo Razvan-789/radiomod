@@ -1,10 +1,10 @@
 package com.radiomod.signal;
 
 public enum DabErrorCorrection {
-    EEP_1A("EEP-1A", 4.0, 3.0, 12),
+    EEP_1A("EEP-1A", 3.0, 3.0, 12),
     EEP_2A("EEP-2A", 5.0, 6.0, 8),
-    EEP_3A("EEP-3A", 6.0, 9.0, 6),
-    EEP_4A("EEP-4A", 7.0, 12.0, 4);
+    EEP_3A("EEP-3A", 7.0, 9.0, 6),
+    EEP_4A("EEP-4A", 9.0, 12.0, 4);
 
     private final String label;
     private final double thresholdSnrDb;
@@ -30,12 +30,18 @@ public enum DabErrorCorrection {
         return minimumSignalDbuv;
     }
 
-    public int decodeState(double signalDbuv, double snrDb, double snrBias) {
-        if (signalDbuv < minimumSignalDbuv || snrDb < thresholdSnrDb + snrBias + 1.0) {
-            return 0;
-        }
-        return snrDb >= thresholdSnrDb + snrBias + 4.0 ? 2 : 1;
+    public int decodeState(double signalDbuv, double snrDb) {
+        return decodeState(signalDbuv, snrDb, 0.0);
     }
+
+    /** 0 is lost lock, 1 is the marginal region with errors, and 2 is clean reception. */
+    public int decodeState(double signalDbuv, double snrDb, double snrBias) {
+        double onset = thresholdSnrDb + snrBias;
+        if (signalDbuv < minimumSignalDbuv || snrDb < onset - 1.0) return 0;
+        return snrDb <= onset ? 1 : 2;
+    }
+
+    public int capacityUnits(int kbps) { return (kbps * capacityUnitsPer8Kbps + 7) / 8; }
 
     public int getMuxCapacityKbps() {
         return (864 / capacityUnitsPer8Kbps) * 8;
