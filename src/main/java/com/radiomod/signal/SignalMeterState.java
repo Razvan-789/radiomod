@@ -11,7 +11,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
@@ -62,24 +61,16 @@ public final class SignalMeterState {
         Vec3 receiver = player.position();
         double bestSignal = Double.NEGATIVE_INFINITY;
         TransmitterBlockEntity best = null;
-        BlockPos bestPos = null;
-        for (BlockPos pos : SignalNetwork.getTransmitters(player.level())) {
-            if (!(player.level().getBlockEntity(pos) instanceof TransmitterBlockEntity transmitter)
-                    || Math.abs(transmitter.getFrequencyKhz() - frequency) > 100) continue;
-            double signal = SignalMath.calculateSignalDbuv(transmitter.getPowerW(),
-                    transmitter.getFrequencyKhz(), frequency, transmitter.hasAntennaConnected(),
-                    transmitter.isDirectionalEnabled(), transmitter.getDirectionDegrees(),
-                    Vec3.atCenterOf(pos), receiver, overhead, player.isUnderWater())
-                    + transmitter.antennaGainToward(receiver);
-            signal = MeteorScatter.signal(player.level(), transmitter, receiver, frequency, signal, player.isUnderWater());
-            signal = SignalMath.applyFmEnvironment(player.level(), receiver, signal);
-            if (signal > bestSignal) { bestSignal = signal; best = transmitter; bestPos = pos; }
+        for (TransmitterBlockEntity transmitter : FmReception.transmitters(player.level())) {
+            if (Math.abs(transmitter.getFrequencyKhz() - frequency) > 100) continue;
+            double signal = FmReception.signal(player.level(), transmitter, receiver, frequency, overhead, player.isUnderWater());
+            if (signal > bestSignal) { bestSignal = signal; best = transmitter; }
         }
         boolean active = best != null && bestSignal >= -5;
         double snr = active ? FmSidebandInterference.analogueSnr(player.level(), receiver,
                 player.isUnderWater(), best, frequency, 180, bestSignal, SignalMath.calculateNoiseFloorDbuv(receiver)) : 0;
         int ber = active && best.isRdsEnabled() ? ber(bestSignal, snr) : 100;
-        String source = bestPos == null ? "" : frequency + ":" + bestPos.asLong();
+        String source = best == null ? "" : frequency + ":" + FmReception.sourceId(best);
         if (!active) source = "";
         if (!source.equals(settings.source)) {
             settings.source = source;

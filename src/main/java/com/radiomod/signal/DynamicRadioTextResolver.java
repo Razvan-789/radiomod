@@ -124,10 +124,32 @@ public final class DynamicRadioTextResolver {
         }
     }
 
-    private static String icyValue(String metadata, String key) {
-        Matcher matcher = Pattern.compile("(?i)(?:^|;)\\s*" + Pattern.quote(key)
-                + "\\s*=\\s*(['\"])(.*?)\\1", Pattern.DOTALL).matcher(metadata);
-        return matcher.find() ? matcher.group(2) : "";
+    static String icyValue(String metadata, String key) {
+        Matcher field = Pattern.compile("(?i)(?:^|;)\\s*" + Pattern.quote(key)
+                + "\\s*=\\s*(['\"])").matcher(metadata);
+        if (!field.find()) return "";
+
+        char quote = metadata.charAt(field.end() - 1);
+        StringBuilder value = new StringBuilder();
+        for (int i = field.end(); i < metadata.length(); i++) {
+            char current = metadata.charAt(i);
+            if (current == '\\' && i + 1 < metadata.length()) {
+                char next = metadata.charAt(i + 1);
+                if (next == quote || next == '\\') {
+                    value.append(next);
+                    i++;
+                    continue;
+                }
+            }
+            if (current == quote) {
+                int next = i + 1;
+                while (next < metadata.length() && Character.isWhitespace(metadata.charAt(next))) next++;
+                // Broadcasters often leave apostrophes inside the quoted text unescaped.
+                if (next == metadata.length() || metadata.charAt(next) == ';') return value.toString();
+            }
+            value.append(current);
+        }
+        return "";
     }
 
     private record IcyResult(String text, String status) { }

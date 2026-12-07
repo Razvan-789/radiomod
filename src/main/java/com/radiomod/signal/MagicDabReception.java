@@ -313,8 +313,7 @@ public final class MagicDabReception {
                 .stream().anyMatch(service -> service.sid().equalsIgnoreCase(sid) && lock(entry.getValue(), service)))
                 .sorted(Map.Entry.comparingByKey())
                 .forEach(entry -> links.add("DAB " + DabChannel.byIndex(entry.getKey()).label() + " · " + entry.getValue().ensemble().name()));
-        SignalNetwork.getTransmitters(level).stream().map(level::getBlockEntity)
-                .filter(TransmitterBlockEntity.class::isInstance).map(TransmitterBlockEntity.class::cast)
+        FmReception.transmitters(level).stream()
                 .filter(tx -> tx.isRdsEnabled() && tx.getRdsPi().equalsIgnoreCase(sid))
                 .map(TransmitterBlockEntity::getFrequencyKhz).distinct().sorted().limit(12)
                 .forEach(frequency -> links.add(String.format(Locale.ROOT, "FM %.1f MHz", frequency / 1000.0)));

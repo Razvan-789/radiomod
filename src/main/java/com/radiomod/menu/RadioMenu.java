@@ -1,7 +1,6 @@
 package com.radiomod.menu;
 
 import com.radiomod.Radio;
-import com.radiomod.blockentity.DabTransmitterBlockEntity;
 import com.radiomod.signal.DabSfnReception;
 import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.item.DigitalRadioItem;
@@ -11,15 +10,13 @@ import com.radiomod.network.SyncSonyScanPayload;
 import com.radiomod.signal.DabChannel;
 import com.radiomod.signal.DabErrorCorrection;
 import com.radiomod.signal.DabDlsResolver;
-import com.radiomod.signal.MeteorScatter;
 import com.radiomod.signal.RdsFrameData;
 import com.radiomod.signal.RdsGroups;
 import com.radiomod.signal.SignalMath;
-import com.radiomod.signal.SignalNetwork;
+import com.radiomod.signal.FmReception;
 import java.util.Random;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -466,30 +463,10 @@ public class RadioMenu extends AbstractContainerMenu {
         Vec3 radioPosition = player.position();
         int overheadBlockCount = SignalMath.countOverheadBlocks(level, radioPosition);
         java.util.TreeSet<Integer> occupiedFrequenciesKhz = new java.util.TreeSet<>();
-        for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity transmitter) {
-                int candidateFrequencyKhz = SignalMath.clampFmFrequencyKhz(transmitter.getFrequencyKhz());
-                double candidateSignalDbuv = SignalMath.calculateSignalDbuv(
-                        transmitter.getPowerW(),
-                        candidateFrequencyKhz,
-                        candidateFrequencyKhz,
-                        transmitter.hasAntennaConnected(),
-                        transmitter.isDirectionalEnabled(),
-                        transmitter.getDirectionDegrees(),
-                        Vec3.atCenterOf(pos),
-                        radioPosition,
-                        overheadBlockCount,
-                        player.isUnderWater()
-                ) + transmitter.antennaGainToward(radioPosition);
-                candidateSignalDbuv = MeteorScatter.signal(level, transmitter, radioPosition,
-                        candidateFrequencyKhz, candidateSignalDbuv, player.isUnderWater());
-                candidateSignalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, candidateSignalDbuv);
-                if (candidateSignalDbuv > -5.0) {
-                    occupiedFrequenciesKhz.add(candidateFrequencyKhz);
-                }
-            } else if (!(level.getBlockEntity(pos) instanceof DabTransmitterBlockEntity)) {
-                SignalNetwork.unregisterTransmitter(level, pos);
-            }
+        for (TransmitterBlockEntity tx : FmReception.transmitters(level)) {
+            int frequency = tx.getFrequencyKhz();
+            if (FmReception.signal(level, tx, radioPosition, frequency, overheadBlockCount, player.isUnderWater()) > -5)
+                occupiedFrequenciesKhz.add(frequency);
         }
         if (occupiedFrequenciesKhz.isEmpty()) {
             return currentFrequencyKhz;
@@ -533,31 +510,11 @@ public class RadioMenu extends AbstractContainerMenu {
         DabChannel dabChannel = DabChannel.byIndex(dabChannelIndex);
         dabChannelSlot.set(dabChannelIndex);
 
-        for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity transmitter) {
-                double signalDbuv = SignalMath.calculateSignalDbuv(
-                        transmitter.getPowerW(),
-                        transmitter.getFrequencyKhz(),
-                        frequencyKhz,
-                        transmitter.hasAntennaConnected(),
-                        transmitter.isDirectionalEnabled(),
-                        transmitter.getDirectionDegrees(),
-                        Vec3.atCenterOf(pos),
-                        radioPosition,
-                        overheadBlockCount,
-                        player.isUnderWater()
-                ) + transmitter.antennaGainToward(radioPosition);
-                signalDbuv = MeteorScatter.signal(level, transmitter, radioPosition,
-                        frequencyKhz, signalDbuv, player.isUnderWater());
-                signalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, signalDbuv);
-                if (signalDbuv > bestFmSignalDbuv) {
-                    bestFmSignalDbuv = signalDbuv;
-                    bestFmTransmitter = transmitter;
-                }
-            } else if (level.getBlockEntity(pos) instanceof DabTransmitterBlockEntity) {
-                // DAB transmitters are evaluated together below so one SFN is one signal.
-            } else {
-                SignalNetwork.unregisterTransmitter(level, pos);
+        for (TransmitterBlockEntity tx : FmReception.transmitters(level)) {
+            double signal = FmReception.signal(level, tx, radioPosition, frequencyKhz, overheadBlockCount, player.isUnderWater());
+            if (signal > bestFmSignalDbuv) {
+                bestFmSignalDbuv = signal;
+                bestFmTransmitter = tx;
             }
         }
 
@@ -610,7 +567,7 @@ public class RadioMenu extends AbstractContainerMenu {
         rdsBerPercentSlot.set(berPercent);
         boolean canDecodeRds = bestFmSignalDbuv > -10.0 && fmSnrDb > -5.0 && berPercent <= 98;
         if (bestFmTransmitter != null && bestFmTransmitter.isRdsEnabled() && canDecodeRds) {
-            String sourceKey = bestFmTransmitter.getBlockPos().asLong() + ":" + bestFmTransmitter.getFrequencyKhz();
+            String sourceKey = FmReception.sourceId(bestFmTransmitter) + ":" + bestFmTransmitter.getFrequencyKhz();
             if (!sourceKey.equals(lastRdsSourceKey)) {
                 clearRdsSlots();
                 lastRdsSourceKey = sourceKey;

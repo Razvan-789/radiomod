@@ -135,7 +135,7 @@ import com.radiomod.signal.DabVersion;
 import com.radiomod.signal.RdsFrameData;
 import com.radiomod.signal.RdsTextDecoding;
 import com.radiomod.signal.SignalMath;
-import com.radiomod.signal.SignalNetwork;
+import com.radiomod.signal.FmReception;
 import com.radiomod.server.TransmitterChunkLoading;
 import com.radiomod.signal.MeteorScatter;
 import com.radiomod.signal.Dx3ReceiverNetwork;
@@ -980,6 +980,7 @@ public class Radio {
 
     @SubscribeEvent
     public void onServerTick(net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) {
+        com.radiomod.signal.OrbitFm.tick(event.getServer());
         if (net.neoforged.fml.ModList.get().isLoaded("squaremap"))
             SquaremapHooks.tick(event.getServer());
     }
@@ -1422,49 +1423,10 @@ public class Radio {
         FmStationSample bestWithStream = null;
         FmStationSample bestAny = null;
 
-        for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (!(level.getBlockEntity(pos) instanceof TransmitterBlockEntity transmitter)) {
-                continue;
-            }
+        for (TransmitterBlockEntity transmitter : FmReception.transmitters(level)) {
             String streamUrl = transmitter.getStreamUrl();
-            boolean hasStream = streamUrl != null && !streamUrl.trim().isBlank();
-            double upperBoundDbuv = SignalMath.calculateSignalUpperBoundDbuv(
-                    transmitter.getPowerW(),
-                    transmitter.getFrequencyKhz(),
-                    frequencyKhz,
-                    transmitter.hasAntennaConnected(),
-                    transmitter.isDirectionalEnabled(),
-                    transmitter.getDirectionDegrees(),
-                    Vec3.atCenterOf(pos),
-                    radioPosition,
-                    overheadBlockCount
-            );
-            upperBoundDbuv += transmitter.antennaGainToward(radioPosition);
-            upperBoundDbuv = MeteorScatter.signal(level, transmitter, radioPosition,
-                    frequencyKhz, upperBoundDbuv, underwater);
-            double bestAnySignal = bestAny == null ? Double.NEGATIVE_INFINITY : bestAny.signalDbuv();
-            double bestWithStreamSignal = bestWithStream == null ? Double.NEGATIVE_INFINITY : bestWithStream.signalDbuv();
-            if (!hasStream && upperBoundDbuv <= bestAnySignal) {
-                continue;
-            }
-            if (hasStream && upperBoundDbuv <= bestAnySignal && upperBoundDbuv <= bestWithStreamSignal) {
-                continue;
-            }
-            double signalDbuv = SignalMath.calculateSignalDbuv(
-                    transmitter.getPowerW(),
-                    transmitter.getFrequencyKhz(),
-                    frequencyKhz,
-                    transmitter.hasAntennaConnected(),
-                    transmitter.isDirectionalEnabled(),
-                    transmitter.getDirectionDegrees(),
-                    Vec3.atCenterOf(pos),
-                    radioPosition,
-                    overheadBlockCount,
-                    underwater
-            );
-            signalDbuv += transmitter.antennaGainToward(radioPosition);
-            signalDbuv = MeteorScatter.signal(level, transmitter, radioPosition, frequencyKhz, signalDbuv, underwater);
-            signalDbuv = SignalMath.applyFmEnvironment(level, radioPosition, signalDbuv);
+            double signalDbuv = FmReception.signal(level, transmitter, radioPosition, frequencyKhz,
+                    overheadBlockCount, underwater);
             double snrDb = com.radiomod.signal.FmSidebandInterference.analogueSnr(level, radioPosition, underwater,
                     transmitter, frequencyKhz, 180, signalDbuv, noiseFloorDbuv);
             FmStationSample sample = new FmStationSample(signalDbuv, snrDb, streamUrl == null ? "" : streamUrl.trim(), transmitter);

@@ -84,6 +84,20 @@ public final class SignalMath {
         return applyWeakSignalCurve(signalDbuv - (underwater ? FM_UNDERWATER_LOSS_DB : 0.0));
     }
 
+    static double calculateOrbitalFmDbuv(int powerW, boolean antenna, int transmitterKhz, int tunedKhz,
+                                          Vec3 source, Vec3 receiver, int overhead, boolean underwater,
+                                          double additionalLoss) {
+        // An orbital downlink uses the full slant distance instead of the terrestrial height clamp.
+        double distanceKm = Math.max(1, source.distanceTo(receiver) / 1000.0);
+        double freeSpaceLoss = 32.44 + 20 * Math.log10(transmitterKhz / 1000.0) + 20 * Math.log10(distanceKm);
+        double signal = 107 + 10 * Math.log10(Math.max(1, powerW) * 1000.0) - freeSpaceLoss
+                - (antenna ? 0 : 14) - additionalLoss;
+        signal -= calculateDetunePenaltyDb(Math.abs(transmitterKhz - tunedKhz));
+        signal -= Math.min(MAX_OVERHEAD_ATTENUATION_DB, Math.max(0, overhead) * OVERHEAD_BLOCK_ATTENUATION_DB);
+        if (underwater) signal -= FM_UNDERWATER_LOSS_DB;
+        return applyWeakSignalCurve(signal + calculateWeakSignalInstabilityDb(signal, receiver));
+    }
+
     public static double calculateDabSignalDbuv(
             int powerW, int transmitterFrequencyKhz, int radioFrequencyKhz, boolean hasAntenna,
             boolean directionalEnabled, int directionDegrees, Vec3 transmitterPosition,
@@ -204,7 +218,7 @@ public final class SignalMath {
         return wobble * strength;
     }
 
-    private static double calculateDirectionalityPenaltyDb(
+    static double calculateDirectionalityPenaltyDb(
             boolean directionalEnabled,
             int directionDegrees,
             Vec3 transmitterPosition,

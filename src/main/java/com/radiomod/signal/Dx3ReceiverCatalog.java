@@ -37,8 +37,7 @@ public final class Dx3ReceiverCatalog {
         double noise = SignalMath.calculateNoiseFloorDbuv(point);
         double loss = receiver.receiverLossDb();
         Map<String, Ranked> best = new HashMap<>();
-        if (!(receiver instanceof PureBugBlockEntity)) for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (!(level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm)) continue;
+        if (!(receiver instanceof PureBugBlockEntity)) for (TransmitterBlockEntity fm : FmReception.transmitters(level)) {
             double signal = fmSignal(receiver, fm, point, overhead) - loss;
             if (signal < MIN_SIGNAL) continue;
             double snr = FmSidebandInterference.analogueSnr(level, point, false, fm, fm.getFrequencyKhz(), 180, signal, noise);
@@ -98,9 +97,8 @@ public final class Dx3ReceiverCatalog {
         if (!receiver.isDab()) {
             TransmitterBlockEntity best = null;
             double bestSignal = Double.NEGATIVE_INFINITY;
-            for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-                if (!(level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm)
-                        || fm.getFrequencyKhz() != receiver.getFrequencyKhz()
+            for (TransmitterBlockEntity fm : FmReception.transmitters(level)) {
+                if (fm.getFrequencyKhz() != receiver.getFrequencyKhz()
                         || !receiver.getPi().isBlank() && !receiver.getPi().equalsIgnoreCase(fm.getRdsPi())) continue;
                 double signal = fmSignal(receiver, fm, point, overhead) - loss;
                 if (signal > bestSignal) { bestSignal = signal; best = fm; }
@@ -122,7 +120,7 @@ public final class Dx3ReceiverCatalog {
             String broadcastRt = rt;
             if (rds) {
                 RdsTextDecoding.Text text = RdsTextDecoding.forReceiver(receiver,
-                        "F:" + best.getBlockPos().asLong() + ":" + receiver.getFrequencyKhz(),
+                        "F:" + FmReception.sourceId(best) + ":" + receiver.getFrequencyKhz(),
                         ps, longPs, rt, Dx3Catalog.rdsBerPercent(bestSignal, snr), level.getGameTime());
                 ps = text.ps(); longPs = text.longPs(); rt = text.rt();
             } else RdsTextDecoding.clearReceiver(receiver);
@@ -235,13 +233,8 @@ public final class Dx3ReceiverCatalog {
     }
 
     private static double fmSignal(Dx3ReceiverBlockEntity dx3, TransmitterBlockEntity fm, Vec3 receiver, int overhead) {
-        double signal = SignalMath.calculateSignalDbuv(fm.getPowerW(), fm.getFrequencyKhz(), fm.getFrequencyKhz(),
-                fm.hasAntennaConnected(), fm.isDirectionalEnabled(), fm.getDirectionDegrees(),
-                Vec3.atCenterOf(fm.getBlockPos()), receiver, overhead, false)
-                + fm.antennaGainToward(receiver);
-        signal = MeteorScatter.signal(fm.getLevel(), fm, receiver, fm.getFrequencyKhz(), signal);
-        signal = SignalMath.applyFmEnvironment(fm.getLevel(), receiver, signal);
-        return signal + dx3.antennaGainToward(Vec3.atCenterOf(fm.getBlockPos()));
+        return FmReception.signal(dx3.getLevel(), fm, receiver, fm.getFrequencyKhz(), overhead, false)
+                + dx3.antennaGainToward(FmReception.position(fm));
     }
 
     private static boolean canDecodeRds(TransmitterBlockEntity fm, double signal, double snr) {

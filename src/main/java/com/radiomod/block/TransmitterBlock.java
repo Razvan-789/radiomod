@@ -106,7 +106,10 @@ public class TransmitterBlock extends BaseEntityBlock {
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
         if (!state.is(newState.getBlock()) && !level.isClientSide()) {
-            TransmitterChunkLoading.releaseChunkIfUnused(level, pos);
+            if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity transmitter)
+                transmitter.forgetOrbitalBroadcast();
+            if (!com.radiomod.signal.OrbitFm.avoidsChunkTickets(level, pos))
+                TransmitterChunkLoading.releaseChunkIfUnused(level, pos);
         }
         super.onRemove(state, level, pos, newState, movedByPiston);
     }

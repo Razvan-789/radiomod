@@ -6,6 +6,8 @@ import com.radiomod.signal.ProgrammeTags;
 import com.radiomod.signal.RdsGroups;
 import com.radiomod.signal.DynamicRadioTextResolver;
 import com.radiomod.signal.SignalNetwork;
+import com.radiomod.signal.OrbitFm;
+import java.util.UUID;
 import com.radiomod.signal.SignalMath;
 import com.radiomod.server.TransmitterChunkLoading;
 import java.util.ArrayList;
@@ -31,6 +33,17 @@ public class TransmitterBlockEntity extends BlockEntity {
         fmPlus.load(source.fmPlus.save().copy());
         setChangedAndSync();
     }
+    private UUID orbitalBroadcastId;
+    public UUID orbitalBroadcastId() {
+        if (orbitalBroadcastId == null) {
+            orbitalBroadcastId = UUID.randomUUID();
+            setChanged();
+        }
+        return orbitalBroadcastId;
+    }
+
+    public void forgetOrbitalBroadcast() { OrbitFm.removeBroadcast(level, orbitalBroadcastId); }
+
     private static final int PS_MAX_CHARS = 512;
     private static final int AF_MAX_CHARS = 32767;
     private static final int STREAM_URL_MAX_CHARS = 1024;
@@ -310,6 +323,7 @@ public class TransmitterBlockEntity extends BlockEntity {
         preset.remove(KEY_POWER_W);
         preset.remove(KEY_ANTENNA_POS);
         preset.remove(KEY_SITE_NAME);
+        preset.remove("OrbitalBroadcastId");
         return preset;
     }
 
@@ -318,7 +332,7 @@ public class TransmitterBlockEntity extends BlockEntity {
         for (String key : preset.getAllKeys()) {
             if (!key.equals(KEY_FREQUENCY_KHZ) && !key.equals(KEY_POWER_W)
                     && !key.equals(KEY_ANTENNA_POS) && !key.equals(KEY_SITE_NAME) && !key.equals("id")
-                    && !key.equals("x") && !key.equals("y") && !key.equals("z")) {
+                    && !key.equals("OrbitalBroadcastId") && !key.equals("x") && !key.equals("y") && !key.equals("z")) {
                 settings.put(key, preset.get(key).copy());
             }
         }
@@ -422,7 +436,9 @@ public class TransmitterBlockEntity extends BlockEntity {
         if (level != null) {
             SignalNetwork.registerTransmitter(level, getBlockPos());
             com.radiomod.signal.TransmitterSites.reconcile(level, getBlockPos());
-            TransmitterChunkLoading.forceChunkForTransmitter(level, getBlockPos());
+            if (!OrbitFm.isOrbit(level)) forgetOrbitalBroadcast();
+            if (!OrbitFm.avoidsChunkTickets(level, getBlockPos()))
+                TransmitterChunkLoading.forceChunkForTransmitter(level, getBlockPos());
         }
     }
 
@@ -438,6 +454,7 @@ public class TransmitterBlockEntity extends BlockEntity {
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         tag.put("FmPlus", fmPlus.save());
+        if (orbitalBroadcastId != null) tag.putUUID("OrbitalBroadcastId", orbitalBroadcastId);
         tag.putInt(KEY_FREQUENCY_KHZ, frequencyKhz);
         tag.putInt(KEY_POWER_W, powerW);
         tag.putBoolean(KEY_RDS_GROUPS, false);
@@ -484,6 +501,7 @@ public class TransmitterBlockEntity extends BlockEntity {
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         fmPlus.load(tag.getCompound("FmPlus"));
+        orbitalBroadcastId = tag.hasUUID("OrbitalBroadcastId") ? tag.getUUID("OrbitalBroadcastId") : null;
         frequencyKhz = SignalMath.clampFmFrequencyKhz(tag.getInt(KEY_FREQUENCY_KHZ));
         powerW = SignalMath.clampPowerW(tag.getInt(KEY_POWER_W));
         int lowMask = tag.getInt(KEY_RDS_GROUPS + "Low");

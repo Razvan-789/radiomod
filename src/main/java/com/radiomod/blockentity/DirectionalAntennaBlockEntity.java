@@ -50,8 +50,10 @@ public class DirectionalAntennaBlockEntity extends AntennaBlockEntity {
 
     public double gainToward(Vec3 target) {
         Vec3 center = Vec3.atCenterOf(getBlockPos());
-        double dx = target.x - center.x;
-        double dz = target.z - center.z;
+        return interpolateGain(gains, target.x - center.x, target.z - center.z);
+    }
+
+    public static double interpolateGain(int[] gains, double dx, double dz) {
         if (dx * dx + dz * dz < 0.0001) return 0.0;
         double degrees = (Math.toDegrees(Math.atan2(dz, dx)) + 360.0) % 360.0;
         double sectorPosition = degrees / 45.0;

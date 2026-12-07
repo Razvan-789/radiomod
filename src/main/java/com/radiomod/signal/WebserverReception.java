@@ -80,18 +80,12 @@ public final class WebserverReception {
         double bestSignal = -100;
         int tuned = webserver.frequencyKhz();
         int overhead = SignalMath.countOverheadBlocks(level, receive);
-        for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (!(level.getBlockEntity(pos) instanceof TransmitterBlockEntity tx)
-                    || tx.getFrequencyKhz() != tuned) continue;
-            double signal = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(), tuned,
-                    tx.hasAntennaConnected(), tx.isDirectionalEnabled(), tx.getDirectionDegrees(),
-                    Vec3.atCenterOf(pos), receive, overhead, underwater)
-                    + tx.antennaGainToward(receive)
+        for (TransmitterBlockEntity tx : FmReception.transmitters(level)) {
+            if (tx.getFrequencyKhz() != tuned) continue;
+            double signal = FmReception.signal(level, tx, receive, tuned, overhead, underwater)
                     + SignalMath.linkedAntennaGainDb(level, webserver.antennaPos(), webserver.getBlockPos(),
-                            Vec3.atCenterOf(pos))
+                            FmReception.position(tx))
                     - (webserver.hasAntennaConnected() ? 0 : 22);
-            signal = MeteorScatter.signal(level, tx, receive, tuned, signal, underwater);
-            signal = SignalMath.applyFmEnvironment(level, receive, signal);
             if (signal > bestSignal) { bestSignal = signal; best = tx; }
         }
         if (best != null) bestSignal += drift;
@@ -108,7 +102,7 @@ public final class WebserverReception {
         int[] logo = null;
         List<Integer> af = List.of();
         if (rds) {
-            String source = best.getBlockPos().asLong() + ":" + tuned + ":" + best.getRdsPi();
+            String source = FmReception.sourceId(best) + ":" + tuned + ":" + best.getRdsPi();
             RdsTextDecoding.Text text = RdsTextDecoding.forWebserver(webserver, source,
                     best.getCurrentPsFrame(level.getGameTime()),
                     best.isRdsGroupEnabled(4) ? best.getCurrentRtText(level.getGameTime()) : "",
@@ -125,13 +119,16 @@ public final class WebserverReception {
                 logo = logoForPi(level, pi);
             }
         } else clear(webserver);
-        BlockPos txPos = best.getBlockPos();
-        double dx = txPos.getX() - receivePos.getX(), dz = txPos.getZ() - receivePos.getZ();
+        Vec3 txPoint = FmReception.position(best);
+        BlockPos txPos = BlockPos.containing(txPoint);
+        double dx = txPoint.x - receive.x, dz = txPoint.z - receive.z;
         int bearing = Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(dx, -dz))), 360);
-        int distance = (int) Math.round(receive.distanceTo(Vec3.atCenterOf(txPos)));
+        int distance = (int) Math.round(receive.distanceTo(txPoint));
         return new Sample(true, bestSignal, snr, ber, ps, pi, country, rt, identified,
                 identified ? Dx3Catalog.firstPsFrame(best) + " · "
-                        + TransmitterSites.displayName(level, best.getBlockPos()) : "",
+                        + (best instanceof OrbitFm.Broadcast
+                            ? best.getSiteName().isBlank() ? "Karman orbit" : best.getSiteName()
+                            : TransmitterSites.displayName(level, best.getBlockPos())) : "",
                 identified ? txPos.getX() : 0, identified ? txPos.getY() : 0,
                 identified ? txPos.getZ() : 0, identified ? best.getPowerW() : 0,
                 identified ? bearing : 0, identified ? distance : 0, logo,

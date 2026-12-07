@@ -8,6 +8,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.lang.reflect.Proxy;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Position;
 import net.minecraft.server.level.ServerLevel;
@@ -54,6 +57,61 @@ public final class MovingRadioPositions {
         Vec3 south = world(level, center.add(0, 0, 1)).subtract(worldCenter);
         Vec3 delta = worldTarget.subtract(worldCenter);
         return center.add(delta.dot(east), 0, delta.dot(south));
+    }
+
+    static Object plotContainer(ServerLevel level) {
+        if (PLOTS == null || PLOTS.unavailable) return null;
+        try {
+            return PLOTS.containerHolder.isInstance(level) ? PLOTS.container.invoke(level) : null;
+        } catch (ReflectiveOperationException | LinkageError failure) {
+            return null;
+        }
+    }
+
+    static List<?> loadedSubLevels(Object container) {
+        try {
+            return (List<?>) PLOTS.subLevels.invoke(container);
+        } catch (Throwable failure) {
+            if (failure instanceof Error error && !(error instanceof LinkageError)) throw error;
+            throw new IllegalStateException("Could not read loaded Sable sub-levels", failure);
+        }
+    }
+
+    static List<LevelChunk> loadedChunks(Object subLevel) throws ReflectiveOperationException {
+        return PLOTS.chunks(subLevel);
+    }
+
+    static UUID subLevelId(Object subLevel) throws ReflectiveOperationException {
+        return (UUID) subLevel.getClass().getMethod("getUniqueId").invoke(subLevel);
+    }
+
+    static boolean observePlotRemoval(Object container, BiConsumer<Object, Boolean> onRemove) {
+        try {
+            Class<?> observer = Class.forName("dev.ryanhcode.sable.api.sublevel.SubLevelObserver");
+            Object handler = Proxy.newProxyInstance(observer.getClassLoader(), new Class<?>[]{observer},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "onSubLevelRemoved" -> {
+                            try {
+                                onRemove.accept(args[0], ((Enum<?>) args[1]).name().equals("UNLOADED"));
+                            } catch (RuntimeException | LinkageError failure) {
+                                Radio.LOGGER.warn("Could not save an orbital FM transmitter on Sable unload", failure);
+                            }
+                            yield null;
+                        }
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == args[0];
+                        case "toString" -> "Radio+ orbital FM observer";
+                        default -> null;
+                    });
+            Class<?> base = Class.forName("dev.ryanhcode.sable.api.sublevel.SubLevelContainer");
+            MethodHandles.publicLookup().findVirtual(base, "addObserver", MethodType.methodType(void.class, observer))
+                    .invoke(container, handler);
+            return true;
+        } catch (Throwable failure) {
+            if (failure instanceof Error error && !(error instanceof LinkageError)) throw error;
+            Radio.LOGGER.warn("Sable orbital FM unload observer unavailable: {}", failure.toString());
+            return false;
+        }
     }
 
     private static Bridge loadBridge() {
@@ -150,6 +208,16 @@ public final class MovingRadioPositions {
             this.chunk = chunk;
         }
 
+        private List<LevelChunk> chunks(Object subLevel) throws ReflectiveOperationException {
+            Object levelPlot = plot.invoke(subLevel);
+            List<LevelChunk> result = new ArrayList<>();
+            for (Object holder : (Iterable<?>) loadedChunks.invoke(levelPlot)) {
+                Object loaded = chunk.invoke(holder);
+                if (loaded instanceof LevelChunk levelChunk) result.add(levelChunk);
+            }
+            return result;
+        }
+
         private List<LevelChunk> loadedChunks(ServerLevel level) {
             if (unavailable) return List.of();
             try {
@@ -158,11 +226,7 @@ public final class MovingRadioPositions {
                 if (owner == null) return List.of();
                 List<LevelChunk> result = new ArrayList<>();
                 for (Object subLevel : (Iterable<?>) subLevels.invoke(owner)) {
-                    Object levelPlot = plot.invoke(subLevel);
-                    for (Object holder : (Iterable<?>) loadedChunks.invoke(levelPlot)) {
-                        Object loaded = chunk.invoke(holder);
-                        if (loaded instanceof LevelChunk levelChunk) result.add(levelChunk);
-                    }
+                    result.addAll(chunks(subLevel));
                 }
                 return result;
             } catch (Throwable failure) {

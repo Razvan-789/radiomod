@@ -191,50 +191,41 @@ public final class SpectrumAnalyserState {
                             + serviceInfo + "  " + station.label() + "  " + dabBitrate + " kbps  " + protection.getLabel();
                 }
             }
-        } else if (band == 0 || band == 2) {
+        } else if (band == 0) {
+            for (TransmitterBlockEntity tx : FmReception.transmitters(level)) {
+                if (Math.abs(tx.getFrequencyKhz() - center) > span / 2 + 300) continue;
+                Vec3 source = FmReception.position(tx);
+                double rxGain = receiveGain(laptop, receivePos, source);
+                double strength = FmReception.signal(level, tx, receiver, tx.getFrequencyKhz(), overhead, underwater) + rxGain;
+                carriers.add(new SyncSpectrumPayload.Carrier(tx.getFrequencyKhz(), 180,
+                        (int) Math.round(strength * 10), 0));
+                if (tx.fmPlus.enabled) {
+                    var plus = tx.fmPlus;
+                    int bands = FmSidebandInterference.sidebandCount(plus);
+                    int width = FmSidebandInterference.sidebandWidth(plus);
+                    for (int side = 0; side < bands; side++) {
+                        int sideCenter = FmSidebandInterference.sidebandCenter(tx.getFrequencyKhz(), plus, side);
+                        carriers.add(new SyncSpectrumPayload.Carrier(sideCenter, width,
+                                (int) Math.round((strength + plus.injectionDb) * 10), 1));
+                    }
+                }
+                if (Math.abs(tx.getFrequencyKhz() - center) <= Math.min(100, s.bandwidths[band] / 2)) {
+                    double tuned = FmReception.signal(level, tx, receiver, center, overhead, underwater) + rxGain;
+                    tuned += 10 * Math.log10(Math.min(1.0, s.bandwidths[band] / 180.0));
+                    if (tuned > tunedSignal) {
+                        tunedSignal = tuned;
+                        sourceUrl = tx.getStreamUrl() == null ? "" : tx.getStreamUrl().trim();
+                        signalPresent = tuned >= -12;
+                        tunedFm = tx;
+                        tunedFmPos = tx.getBlockPos();
+                    }
+                }
+            }
+        } else if (band == 2) {
             for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-                if (band == 0 && level.getBlockEntity(pos) instanceof TransmitterBlockEntity tx) {
-                    if (Math.abs(tx.getFrequencyKhz() - center) > span / 2 + 300) continue;
-                    double rxGain = receiveGain(laptop, receivePos, pos);
-                    double strength = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(),
-                            tx.getFrequencyKhz(), tx.hasAntennaConnected(), tx.isDirectionalEnabled(),
-                            tx.getDirectionDegrees(), Vec3.atCenterOf(pos), receiver, overhead,
-                            underwater) + tx.antennaGainToward(receiver) + rxGain;
-                    strength = MeteorScatter.signal(level, tx, receiver, tx.getFrequencyKhz(),
-                            strength, underwater);
-                    strength = SignalMath.applyFmEnvironment(level, receiver, strength);
-                    carriers.add(new SyncSpectrumPayload.Carrier(tx.getFrequencyKhz(), 180,
-                            (int) Math.round(strength * 10), 0));
-                    if (tx.fmPlus.enabled) {
-                        var plus = tx.fmPlus;
-                        int bands = FmSidebandInterference.sidebandCount(plus);
-                        int width = FmSidebandInterference.sidebandWidth(plus);
-                        for (int side = 0; side < bands; side++) {
-                            int sideCenter = FmSidebandInterference.sidebandCenter(tx.getFrequencyKhz(), plus, side);
-                            carriers.add(new SyncSpectrumPayload.Carrier(sideCenter, width,
-                                    (int) Math.round((strength + plus.injectionDb) * 10), 1));
-                        }
-                    }
-                    if (Math.abs(tx.getFrequencyKhz() - center) <= Math.min(100, s.bandwidths[band] / 2)) {
-                        double tuned = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(),
-                                center, tx.hasAntennaConnected(), tx.isDirectionalEnabled(),
-                                tx.getDirectionDegrees(), Vec3.atCenterOf(pos), receiver, overhead,
-                                underwater) + tx.antennaGainToward(receiver) + rxGain;
-                        tuned = MeteorScatter.signal(level, tx, receiver, center,
-                                tuned, underwater);
-                        tuned = SignalMath.applyFmEnvironment(level, receiver, tuned);
-                        tuned += 10 * Math.log10(Math.min(1.0, s.bandwidths[band] / 180.0));
-                        if (tuned > tunedSignal) {
-                            tunedSignal = tuned;
-                            sourceUrl = tx.getStreamUrl() == null ? "" : tx.getStreamUrl().trim();
-                            signalPresent = tuned >= -12;
-                            tunedFm = tx;
-                            tunedFmPos = pos;
-                        }
-                    }
-                } else if (band == 2 && level.getBlockEntity(pos) instanceof DrmTransmitterBlockEntity tx) {
+                if (level.getBlockEntity(pos) instanceof DrmTransmitterBlockEntity tx) {
                     if (Math.abs(tx.getFrequencyKhz() - center) > span / 2 + 30) continue;
-                    double rxGain = receiveGain(laptop, receivePos, pos);
+                    double rxGain = receiveGain(laptop, receivePos, Vec3.atCenterOf(pos));
                     double strength = DrmSignal.signal(level, tx, receivePos,
                             tx.getFrequencyKhz(), underwater) + rxGain;
                     carriers.add(new SyncSpectrumPayload.Carrier(tx.getFrequencyKhz(), tx.getBandwidthKhz(),
@@ -366,9 +357,9 @@ public final class SpectrumAnalyserState {
                 (int) Math.round(environment.multipath() * 10), speedTenths, dabCorrection, digitalAudio, plusReading, fmMpxSnr);
     }
 
-    private static double receiveGain(WebserverBlockEntity laptop, BlockPos antenna, BlockPos transmitter) {
+    private static double receiveGain(WebserverBlockEntity laptop, BlockPos antenna, Vec3 transmitter) {
         return laptop == null ? 0 : SignalMath.linkedAntennaGainDb(laptop.getLevel(), antenna,
-                laptop.getBlockPos(), Vec3.atCenterOf(transmitter));
+                laptop.getBlockPos(), transmitter);
     }
 
     private static boolean fmPlusFitsPassband(TransmitterBlockEntity transmitter, int center, int bandwidth) {

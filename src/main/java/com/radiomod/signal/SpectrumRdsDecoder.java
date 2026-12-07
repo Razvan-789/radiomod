@@ -23,7 +23,7 @@ final class SpectrumRdsDecoder {
         }
         int ber = signalDbuv > -10 && snrDb > -5
                 ? Dx3Catalog.rdsBerPercent(signalDbuv, snrDb) : 100;
-        String source = pos.asLong() + ":" + frequencyKhz;
+        String source = FmReception.sourceId(tx) + ":" + frequencyKhz;
         return decoder.sample(tx, source, ber, tick);
     }
 

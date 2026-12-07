@@ -61,15 +61,16 @@ public final class FmSidebandInterference {
         for (var entry : index(level).subMap(center - reach, true, center + reach, true).entrySet()) {
             int frequency = entry.getKey();
             for (BlockPos pos : entry.getValue()) {
-                if (pos.equals(station.getBlockPos()) || !level.hasChunkAt(pos)
-                        || !(level.getBlockEntity(pos) instanceof TransmitterBlockEntity other)) continue;
+                if (!level.hasChunkAt(pos) || !(level.getBlockEntity(pos) instanceof TransmitterBlockEntity other)
+                        || other == station) continue;
                 double fraction = 0;
                 if (fromSidebands) {
                     var config = other.fmPlus;
-                    if (!config.enabled) continue;
-                    for (int side = 0; side < sidebandCount(config); side++) {
+                    if (station instanceof OrbitFm.Broadcast)
+                        fraction = overlapFraction(center, bandwidth, frequency, FM_WIDTH_KHZ);
+                    for (int side = 0; config.enabled && side < sidebandCount(config); side++) {
                         fraction += overlapFraction(center, bandwidth, sidebandCenter(frequency, config, side),
-                                sidebandWidth(config));
+                                sidebandWidth(config)) * Math.pow(10, config.injectionDb / 10.0);
                     }
                 } else {
                     fraction = overlapFraction(center, bandwidth, frequency, FM_WIDTH_KHZ);
@@ -81,9 +82,16 @@ public final class FmSidebandInterference {
                         Vec3.atCenterOf(pos), receiver, overhead, underwater) + other.antennaGainToward(receiver);
                 strength = MeteorScatter.signal(level, other, receiver, frequency, strength, underwater);
                 strength = SignalMath.applyFmEnvironment(level, receiver, strength);
-                if (fromSidebands) strength += other.fmPlus.injectionDb;
                 relativePower += fraction * Math.pow(10, (strength - noise) / 10);
             }
+        }
+        for (TransmitterBlockEntity orbit : OrbitFm.broadcasts(level)) {
+            if (orbit == station) continue;
+            double fraction = overlapFraction(center, bandwidth, orbit.getFrequencyKhz(), FM_WIDTH_KHZ);
+            if (fraction <= 0) continue;
+            if (overhead < 0) overhead = SignalMath.countOverheadBlocks(level, receiver);
+            double strength = FmReception.signal(level, orbit, receiver, orbit.getFrequencyKhz(), overhead, underwater);
+            relativePower += fraction * Math.pow(10, (strength - noise) / 10);
         }
         return noise + 10 * Math.log10(relativePower);
     }

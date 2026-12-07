@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import javax.imageio.ImageIO;
-import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -50,46 +49,40 @@ public final class Dx3Catalog {
         Map<String, Candidate> best = new HashMap<>();
         java.util.Set<Integer> digitalFrequencies = new java.util.HashSet<>();
         java.util.Set<String> digitalPis = new java.util.HashSet<>();
-        for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm) {
-                int frequency = fm.getFrequencyKhz();
-                double signal = signal(fm.getPowerW(), frequency, fm.hasAntennaConnected(),
-                        fm.isDirectionalEnabled(), fm.getDirectionDegrees(), pos, position, overhead,
-                        player.isUnderWater()) + fm.antennaGainToward(position);
-                signal = MeteorScatter.signal(level, fm, position, frequency, signal, player.isUnderWater());
-                signal = SignalMath.applyFmEnvironment(level, position, signal);
-                if (signal < MIN_SIGNAL_DBUV) {
-                    continue;
-                }
-                double snr = FmSidebandInterference.analogueSnr(level, position, player.isUnderWater(), fm, frequency, 180, signal, noise);
-                if (fm.fmPlus.enabled && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
-                    double digital = FmPlusReception.signal(player, fm);
-                    if (FmPlusReception.canDecode(player, fm, digital, FmPlusReception.snr(player, fm, digital))) {
-                        digitalFrequencies.add(frequency);
-                        if (!fm.getRdsPi().isBlank()) digitalPis.add(fm.getRdsPi().trim().toUpperCase(Locale.ROOT));
-                        for (int i = 0; i < fm.fmPlus.channels(); i++) {
-                            var metadata = fm.fmPlus.services[i];
-                            String name = metadata.getString("name");
-                            if (name.isBlank()) name = (fm.fmPlus.opus ? "eFM+ " : "FM+ ") + (i + 1);
-                            putStrongest(best, "PLUS:" + frequency + ":" + i,
-                                    new Dx3Station(fm.fmPlus.opus ? Dx3Station.Type.EFM_PLUS : Dx3Station.Type.FM_PLUS,
-                                            frequency, Integer.toString(i), "FM+:" + frequency,
-                                            limit(name, 96), limit(name, 96), "PTY: " + programmeType(metadata),
-                                            FmPlusLogos.thumbnail(metadata.getString("logo"))), digital);
-                        }
+        for (TransmitterBlockEntity fm : FmReception.transmitters(level)) {
+            int frequency = fm.getFrequencyKhz();
+            double signal = FmReception.signal(level, fm, position, frequency, overhead, player.isUnderWater());
+            if (signal < MIN_SIGNAL_DBUV) {
+                continue;
+            }
+            double snr = FmSidebandInterference.analogueSnr(level, position, player.isUnderWater(), fm, frequency, 180, signal, noise);
+            if (fm.fmPlus.enabled && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
+                double digital = FmPlusReception.signal(player, fm);
+                if (FmPlusReception.canDecode(player, fm, digital, FmPlusReception.snr(player, fm, digital))) {
+                    digitalFrequencies.add(frequency);
+                    if (!fm.getRdsPi().isBlank()) digitalPis.add(fm.getRdsPi().trim().toUpperCase(Locale.ROOT));
+                    for (int i = 0; i < fm.fmPlus.channels(); i++) {
+                        var metadata = fm.fmPlus.services[i];
+                        String name = metadata.getString("name");
+                        if (name.isBlank()) name = (fm.fmPlus.opus ? "eFM+ " : "FM+ ") + (i + 1);
+                        putStrongest(best, "PLUS:" + frequency + ":" + i,
+                                new Dx3Station(fm.fmPlus.opus ? Dx3Station.Type.EFM_PLUS : Dx3Station.Type.FM_PLUS,
+                                        frequency, Integer.toString(i), "FM+:" + frequency,
+                                        limit(name, 96), limit(name, 96), "PTY: " + programmeType(metadata),
+                                        FmPlusLogos.thumbnail(metadata.getString("logo"))), digital);
                     }
                 }
-                boolean rdsDecoded = canDecodeRds(fm, signal, snr);
-                String pi = rdsDecoded ? fm.getRdsPi().trim().toUpperCase(Locale.ROOT) : "";
-                String ps = rdsDecoded ? fm.getCurrentPsFrame(level.getGameTime()).trim() : "";
-                String label = ps.isBlank() ? String.format(java.util.Locale.ROOT, "FM %.1f", frequency / 1000.0) : ps;
-                String sortName = rdsDecoded ? firstPsFrame(fm) : "";
-                if (sortName.isBlank()) sortName = label;
-                String pty = rdsDecoded ? "PTY: " + PtyNames.name(fm.getRdsPty()) : "PTY unavailable";
-                Dx3Station station = new Dx3Station(false, frequency, limit(pi, 16), "", limit(label, 96),
-                        limit(sortName, 96), pty, null);
-                putStrongest(best, pi.isBlank() ? "F:" + frequency : "FPI:" + pi, station, signal);
             }
+            boolean rdsDecoded = canDecodeRds(fm, signal, snr);
+            String pi = rdsDecoded ? fm.getRdsPi().trim().toUpperCase(Locale.ROOT) : "";
+            String ps = rdsDecoded ? fm.getCurrentPsFrame(level.getGameTime()).trim() : "";
+            String label = ps.isBlank() ? String.format(java.util.Locale.ROOT, "FM %.1f", frequency / 1000.0) : ps;
+            String sortName = rdsDecoded ? firstPsFrame(fm) : "";
+            if (sortName.isBlank()) sortName = label;
+            String pty = rdsDecoded ? "PTY: " + PtyNames.name(fm.getRdsPty()) : "PTY unavailable";
+            Dx3Station station = new Dx3Station(false, frequency, limit(pi, 16), "", limit(label, 96),
+                    limit(sortName, 96), pty, null);
+            putStrongest(best, pi.isBlank() ? "F:" + frequency : "FPI:" + pi, station, signal);
         }
         // Replace the analogue programme across its PI network once FM+ is decoded.
         // Without a decodable digital service, ordinary FM remains the fallback.
@@ -203,17 +196,9 @@ public final class Dx3Catalog {
         double noise = SignalMath.calculateNoiseFloorDbuv(position);
         FmLink bestFm = null;
         FmLink currentFm = null;
-        for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-            if (!(level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm)
-                    || !fm.isRdsEnabled() || !id.equalsIgnoreCase(fm.getRdsPi())
-                    || fm.getStreamUrl().isBlank()) {
-                continue;
-            }
-            double strength = signal(fm.getPowerW(), fm.getFrequencyKhz(), fm.hasAntennaConnected(),
-                    fm.isDirectionalEnabled(), fm.getDirectionDegrees(), pos, position, overhead,
-                    player.isUnderWater()) + fm.antennaGainToward(position);
-            strength = MeteorScatter.signal(level, fm, position, fm.getFrequencyKhz(), strength, player.isUnderWater());
-            strength = SignalMath.applyFmEnvironment(level, position, strength);
+        for (TransmitterBlockEntity fm : FmReception.transmitters(level)) {
+            if (!fm.isRdsEnabled() || !id.equalsIgnoreCase(fm.getRdsPi()) || fm.getStreamUrl().isBlank()) continue;
+            double strength = FmReception.signal(level, fm, position, fm.getFrequencyKhz(), overhead, player.isUnderWater());
             if (strength < MIN_SIGNAL_DBUV) {
                 continue;
             }
@@ -323,17 +308,12 @@ public final class Dx3Catalog {
             int tuned = RadioItem.getFrequencyKhz(player);
             TransmitterBlockEntity best = null;
             double bestSignal = Double.NEGATIVE_INFINITY;
-            for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
-                if (level.getBlockEntity(pos) instanceof TransmitterBlockEntity fm && fm.getFrequencyKhz() == tuned) {
-                    double strength = signal(fm.getPowerW(), tuned, fm.hasAntennaConnected(),
-                            fm.isDirectionalEnabled(), fm.getDirectionDegrees(), pos, position, overhead,
-                            player.isUnderWater()) + fm.antennaGainToward(position);
-                    strength = MeteorScatter.signal(level, fm, position, tuned, strength, player.isUnderWater());
-                    strength = SignalMath.applyFmEnvironment(level, position, strength);
-                    if (strength > bestSignal) {
-                        best = fm;
-                        bestSignal = strength;
-                    }
+            for (TransmitterBlockEntity fm : FmReception.transmitters(level)) {
+                if (fm.getFrequencyKhz() != tuned) continue;
+                double strength = FmReception.signal(level, fm, position, tuned, overhead, player.isUnderWater());
+                if (strength > bestSignal) {
+                    best = fm;
+                    bestSignal = strength;
                 }
             }
             if (best == null) {
@@ -353,7 +333,7 @@ public final class Dx3Catalog {
             String broadcastRt = rt;
             if (decode) {
                 RdsTextDecoding.Text text = RdsTextDecoding.forPlayer(player,
-                        "F:" + best.getBlockPos().asLong() + ":" + tuned, ps, longPs, rt,
+                        "F:" + FmReception.sourceId(best) + ":" + tuned, ps, longPs, rt,
                         rdsBerPercent(bestSignal, snr), level.getGameTime());
                 ps = text.ps(); longPs = text.longPs(); rt = text.rt();
             } else RdsTextDecoding.clearPlayer(player);
@@ -364,7 +344,7 @@ public final class Dx3Catalog {
             ProgrammeTags tags = decode && best.broadcastsRtPlus() && rt.equals(broadcastRt)
                     ? ProgrammeTags.fromText(rt) : ProgrammeTags.EMPTY;
             return new PlayerInfo(true, ps, longPs, limit(rt, 256), decode ? best.getRdsPty() : 0,
-                    bars(bestSignal), ctBroadcast, ctFrame, "F:" + best.getBlockPos().asLong() + ":" + tuned,
+                    bars(bestSignal), ctBroadcast, ctFrame, "F:" + FmReception.sourceId(best) + ":" + tuned,
                     0, "", decode, decode ? best.getRdsLic() : "", tags.title(), tags.artist(), null, snr);
         }
         RdsTextDecoding.clearPlayer(player);
@@ -436,11 +416,7 @@ public final class Dx3Catalog {
                 Math.min(99.0, 99.0 * Math.exp(-0.191 * (quality - 9.11)))));
     }
 
-    private static double signal(int power, int frequency, boolean antenna, boolean directional,
-                                 int direction, BlockPos pos, Vec3 player, int overhead, boolean underwater) {
-        return SignalMath.calculateSignalDbuv(power, frequency, frequency, antenna, directional,
-                direction, Vec3.atCenterOf(pos), player, overhead, underwater);
-    }
+
 
     private static void putStrongest(Map<String, Candidate> entries, String key, Dx3Station station, double signal) {
         Candidate old = entries.get(key);
