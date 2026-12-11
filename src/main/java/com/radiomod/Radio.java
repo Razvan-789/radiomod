@@ -12,6 +12,8 @@ import com.radiomod.block.DirectionalAntennaBlock;
 import com.radiomod.block.YagiAntennaBlock;
 import com.radiomod.block.WebserverBlock;
 import com.radiomod.network.SyncMagicDabPayload;
+import com.radiomod.network.RequestTiiMapPayload;
+import com.radiomod.network.SyncTiiMapPayload;
 import com.radiomod.network.SyncMagicDabLogoPayload;
 import com.radiomod.block.AdsbReceiverBlock;
 import com.radiomod.block.AdsbServerBlock;
@@ -568,7 +570,7 @@ public class Radio {
     }
 
     private void registerPayloadHandlers(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("5");
+        PayloadRegistrar registrar = event.registrar("6");
         registrar.playToClient(SyncLinkLinesPayload.TYPE, SyncLinkLinesPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.radiomod.client.LinkLineRenderer.receive(payload)));
@@ -627,6 +629,18 @@ public class Radio {
                             && player.containerMenu instanceof WebTabletMenu menu
                             && menu.containerId == payload.containerId()) menu.action(player, payload);
                 }));
+        registrar.playToServer(RequestTiiMapPayload.TYPE, RequestTiiMapPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (!(context.player() instanceof ServerPlayer player)
+                            || !payload.validViewport()
+                            || player.containerMenu.containerId != payload.containerId()
+                            || !player.containerMenu.stillValid(player)) return;
+                    if (player.containerMenu instanceof Dx3Menu menu) menu.requestTiiMap(player, payload);
+                    else if (player.containerMenu instanceof WebTabletMenu menu) menu.requestTiiMap(player, payload);
+                }));
+        registrar.playToClient(SyncTiiMapPayload.TYPE, SyncTiiMapPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() ->
+                        com.radiomod.client.screen.TiiMapView.receive(payload)));
         registrar.playToClient(SyncMagicDabLogoPayload.TYPE, SyncMagicDabLogoPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> {
                     if (context.player().containerMenu instanceof WebTabletMenu menu

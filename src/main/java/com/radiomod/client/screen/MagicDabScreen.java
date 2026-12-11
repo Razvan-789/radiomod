@@ -28,7 +28,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-public final class MagicDabScreen extends Screen {
+public final class MagicDabScreen extends Screen implements TiiMapView.Host {
     private static final int WIDTH = 730, HEIGHT = 416, RAIL = 76, TOP = 30, BOTTOM = 388;
     private static final int TEXT = 0xFFE9EDFB, DIM = 0xFFABB2C6, EDGE = 0xFF32384B;
     private static final int SURFACE = 0xEF1A1F2C, CHART = 0xFF101522, GREEN = 0xFF50D6AD;
@@ -67,6 +67,13 @@ public final class MagicDabScreen extends Screen {
     private long traceTime;
     private List<Row> ensembleRows = List.of(), libraryRows = List.of(), tableRows = List.of();
 
+    private final TiiMapView tiiMap = new TiiMapView();
+    private Button mapIn, mapOut, mapFit;
+
+    @Override public TiiMapView tiiMap() { return tiiMap; }
+    @Override public int tiiContainerId() { return menu.containerId; }
+    @Override public boolean tiiVisible() { return tab == 4; }
+
     MagicDabScreen(WebTabletScreen parent, WebTabletMenu menu) {
         super(Component.literal("Magic DAB Webserver"));
         this.parent = parent;
@@ -91,6 +98,9 @@ public final class MagicDabScreen extends Screen {
         nullButton = button("NULL ✓", 494, 67, 63, 18, () -> showNull = !showNull);
         waterfallButton = button("Waterfall", 561, 67, 69, 18, () -> { showWaterfall = !showWaterfall; clearWaterfall(); });
         toneButton = button("Tone", 634, 67, 76, 18, () -> antennaTone = !antennaTone);
+        mapIn = button("+", 88, 52, 23, 18, () -> tiiMap.zoom(.8));
+        mapOut = button("−", 88, 72, 23, 18, () -> tiiMap.zoom(1.25));
+        mapFit = button("Fit", 88, 92, 23, 18, tiiMap::fit);
         rescan = button("Start band scan", 88, 92, 99, 20, () -> send("dab_scan", 0, ""));
         copyScan = button("Copy CSV", 626, 92, 88, 20, this::copyScan);
         play = button("Play", 535, 393, 44, 18, () -> playing = !playing);
@@ -108,6 +118,7 @@ public final class MagicDabScreen extends Screen {
         minecraft.setScreen(parent);
     }
     @Override public void removed() {
+        tiiMap.close();
         mot.close();
         clearWaterfall();
         WebTabletAudio.get().stop();
@@ -130,6 +141,7 @@ public final class MagicDabScreen extends Screen {
             minecraft.setScreen(parent);
             return;
         }
+        if (tiiVisible()) tiiMap.tick(menu.containerId);
         if (info == null) return;
         if (tab == 2 && antennaTone && !muted && info.connected()) WebTabletAudio.get().tone(minecraft, info.connected() ? info.snr() : -30);
         else if (playing && !muted && !info.stream().isBlank())
@@ -146,7 +158,8 @@ public final class MagicDabScreen extends Screen {
     private void syncControls() {
         var info = view();
         search.visible = tab == 0;
-        channel.visible = previous.visible = next.visible = info != null && tab != 3;
+        channel.visible = previous.visible = next.visible = info != null && tab < 3;
+        mapIn.visible = mapOut.visible = mapFit.visible = tiiVisible();
         rescan.visible = copyScan.visible = info != null && tab == 3;
         if (info != null) rescan.setMessage(Component.literal(info.scanningChannel() < 0
                 ? "Start band scan" : "Restart scan"));
@@ -217,6 +230,7 @@ public final class MagicDabScreen extends Screen {
         rail(g, 1, 87, "▤", "Ensemble");
         rail(g, 2, 131, "∿", "Spectrum");
         rail(g, 3, 175, "⌕", "Scanner");
+        rail(g, 4, 219, "⌖", "Transmitters");
         text(g, state == null ? "Magic DAB Webserver" : state.location(), 88, 10, 335, TEXT);
         if (tab != 1) text(g, state == null ? "" : state.connected() ? "Remote DAB receiver  ·  Antenna linked" : "Link an antenna to receive DAB",
                 432, 10, 284, DIM);
@@ -233,6 +247,10 @@ public final class MagicDabScreen extends Screen {
                 case 1 -> ensemble(g, info);
                 case 2 -> spectrum(g, info);
                 case 3 -> scanner(g, info);
+                case 4 -> {
+                    text(g, info.serviceName(), 92, 33, 330, TEXT);
+                    tiiMap.render(g, font, 82, 47, WIDTH - 88, BOTTOM - 50, accent);
+                }
             }
             footer(g, info);
         }
@@ -555,15 +573,17 @@ public final class MagicDabScreen extends Screen {
             return true;
         }
         if (super.mouseClicked(mouseX, mouseY, button)) return true;
-        if (x >= 7 && x < 69 && y >= 43 && y < 214) {
+        if (x >= 7 && x < 69 && y >= 43 && y < 259) {
             int nextTab = (y - 43) / 44;
             if (nextTab != tab) {
                 tab = nextTab;
+                if (tiiVisible()) tiiMap.open();
                 send("dab_art", tab == 0 ? 1 : 0, "");
                 syncControls();
             }
             return true;
         }
+        if (tiiVisible()) return tiiMap.click(x, y, button);
         if (info == null) return false;
         if (tab == 0) {
             if (x >= 526 && y >= 36 && y < 54) { favoritesOnly = x >= 615; libraryScroll = 0; return true; }
@@ -619,6 +639,7 @@ public final class MagicDabScreen extends Screen {
     }
 
     @Override public boolean mouseScrolled(double mouseX, double mouseY, double sx, double sy) {
+        if (tiiVisible() && tiiMap.scroll((mouseX - originX) / scale, (mouseY - originY) / scale, sy)) return true;
         int x = (int) ((mouseX - originX) / scale);
         int amount = (int) Math.signum(sy);
         if (showCarriers && tab == 0) carrierScroll = Math.clamp(carrierScroll - amount, 0,
@@ -629,6 +650,14 @@ public final class MagicDabScreen extends Screen {
         else if (tab == 1) tableScroll = Math.max(0, tableScroll - amount);
         else return super.mouseScrolled(mouseX, mouseY, sx, sy);
         return true;
+    }
+
+    @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        return tiiVisible() && tiiMap.drag(dx / scale, dy / scale, button) || super.mouseDragged(x, y, button, dx, dy);
+    }
+
+    @Override public boolean mouseReleased(double x, double y, int button) {
+        return tiiVisible() && tiiMap.release(button) || super.mouseReleased(x, y, button);
     }
 
     private boolean clickRow(List<Row> rows, int scroll, int x, int y, int right, int top) {

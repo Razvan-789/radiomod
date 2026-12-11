@@ -193,6 +193,11 @@ public final class MagicDabReception {
         }
     }
 
+    public DabSfnReception.Group tunedGroup(WebserverBlockEntity server) {
+        sample(server);
+        return groups.get(server.dabChannel());
+    }
+
     public SyncMagicDabPayload.View view(WebserverBlockEntity server, int ping, int viewers) {
         lastViewerTick = server.getLevel().getGameTime();
         sample(server);

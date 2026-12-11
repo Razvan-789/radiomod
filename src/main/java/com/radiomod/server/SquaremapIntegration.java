@@ -680,9 +680,9 @@ public final class SquaremapIntegration {
             return signal >= 5 && (signal - noise) * .48 >= source.minimumSnr ? 0 : -1;
         }
         signal = (fm ? SignalMath.calculateSignalDbuv(source.power, frequency, frequency, source.linked,
-                source.directional, source.azimuth, tx, rx, 0, false)
+                source.directional, source.azimuth, tx, rx, 0, false, scale.kilometersPerBlock)
                 : SignalMath.calculateDabSignalDbuv(source.power, frequency, frequency, source.linked,
-                source.directional, source.azimuth, tx, rx, 0, false)) + gain;
+                source.directional, source.azimuth, tx, rx, 0, false, scale.kilometersPerBlock)) + gain;
         if (signal < (fm ? FM_THRESHOLDS[0] : source.protection.getMinimumSignalDbuv())) return -1;
         double snr = fm ? SignalMath.calculateSnrDb(signal, noise) : SignalMath.calculateDabSnrDb(signal, noise);
         signal -= TerrainSurvey.coverageLoss(terrain, tx, rx, frequency, snr);
@@ -774,7 +774,7 @@ public final class SquaremapIntegration {
     private record CachedCoverage(String kind, List<List<Rectangle>> bands,
                                   List<List<MultiPolygon.MultiPolygonPart>> outlines) {
         CachedCoverage(String kind, List<List<Rectangle>> bands) {
-            this(kind, bands, bands.stream().map(CoverageOutline::merge).toList());
+            this(kind, bands, CoverageOutline.mergeBands(bands));
         }
     }
     private record CoverageTarget(ResourceKey<Level> dimension, BlockPos pos) { }

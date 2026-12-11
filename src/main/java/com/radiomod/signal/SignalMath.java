@@ -14,6 +14,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 public final class SignalMath {
+    private static final double ORBIT_HORIZON_RADIUS_BLOCKS = 64_000;
     public static final int FM_MIN_FREQUENCY_KHZ = 65_000;
     public static final int FM_MAX_FREQUENCY_KHZ = 108_000;
     private static final int MIN_FREQUENCY_KHZ = 50_000;
@@ -70,6 +71,16 @@ public final class SignalMath {
             boolean directionalEnabled, int directionDegrees, Vec3 transmitterPosition,
             Vec3 radioPosition, int overheadBlockCount, boolean underwater
     ) {
+        return calculateSignalDbuv(powerW, transmitterFrequencyKhz, radioFrequencyKhz, hasAntenna,
+                directionalEnabled, directionDegrees, transmitterPosition, radioPosition, overheadBlockCount,
+                underwater, Config.getKilometersPerBlock());
+    }
+
+    public static double calculateSignalDbuv(
+            int powerW, int transmitterFrequencyKhz, int radioFrequencyKhz, boolean hasAntenna,
+            boolean directionalEnabled, int directionDegrees, Vec3 transmitterPosition,
+            Vec3 radioPosition, int overheadBlockCount, boolean underwater, double kilometersPerBlock
+    ) {
         double signalDbuv = calculateSignalUpperBoundDbuv(
                 powerW,
                 transmitterFrequencyKhz,
@@ -79,7 +90,7 @@ public final class SignalMath {
                 directionDegrees,
                 transmitterPosition,
                 radioPosition,
-                overheadBlockCount
+                overheadBlockCount, kilometersPerBlock
         );
         return applyWeakSignalCurve(signalDbuv - (underwater ? FM_UNDERWATER_LOSS_DB : 0.0));
     }
@@ -87,11 +98,17 @@ public final class SignalMath {
     static double calculateOrbitalFmDbuv(int powerW, boolean antenna, int transmitterKhz, int tunedKhz,
                                           Vec3 source, Vec3 receiver, int overhead, boolean underwater,
                                           double additionalLoss) {
-        // An orbital downlink uses the full slant distance instead of the terrestrial height clamp.
-        double distanceKm = Math.max(1, source.distanceTo(receiver) / 1000.0);
+        double height = source.y - receiver.y;
+        if (height <= 0) return -120;
+        double horizontal = Math.hypot(source.x - receiver.x, source.z - receiver.z);
+        // A higher satellite clears a larger horizon, while full slant range still costs signal.
+        double reach = Math.sqrt(2 * ORBIT_HORIZON_RADIUS_BLOCKS * height + height * height);
+        double horizonLoss = 30 * Math.pow(horizontal / reach, 4);
+        double distanceKm = Math.max(1, source.distanceTo(receiver) / 1000.0
+                * (Config.getKilometersPerBlock() / Config.BROADCAST_REFERENCE_KM_PER_BLOCK));
         double freeSpaceLoss = 32.44 + 20 * Math.log10(transmitterKhz / 1000.0) + 20 * Math.log10(distanceKm);
         double signal = 107 + 10 * Math.log10(Math.max(1, powerW) * 1000.0) - freeSpaceLoss
-                - (antenna ? 0 : 14) - additionalLoss;
+                - (antenna ? 0 : 14) - additionalLoss - horizonLoss;
         signal -= calculateDetunePenaltyDb(Math.abs(transmitterKhz - tunedKhz));
         signal -= Math.min(MAX_OVERHEAD_ATTENUATION_DB, Math.max(0, overhead) * OVERHEAD_BLOCK_ATTENUATION_DB);
         if (underwater) signal -= FM_UNDERWATER_LOSS_DB;
@@ -103,10 +120,20 @@ public final class SignalMath {
             boolean directionalEnabled, int directionDegrees, Vec3 transmitterPosition,
             Vec3 radioPosition, int overheadBlockCount, boolean underwater
     ) {
+        return calculateDabSignalDbuv(powerW, transmitterFrequencyKhz, radioFrequencyKhz, hasAntenna,
+                directionalEnabled, directionDegrees, transmitterPosition, radioPosition, overheadBlockCount,
+                underwater, Config.getKilometersPerBlock());
+    }
+
+    public static double calculateDabSignalDbuv(
+            int powerW, int transmitterFrequencyKhz, int radioFrequencyKhz, boolean hasAntenna,
+            boolean directionalEnabled, int directionDegrees, Vec3 transmitterPosition,
+            Vec3 radioPosition, int overheadBlockCount, boolean underwater, double kilometersPerBlock
+    ) {
         double upper = calculateSignalUpperBoundDbuv(powerW, transmitterFrequencyKhz, radioFrequencyKhz,
                 hasAntenna, directionalEnabled, directionDegrees, transmitterPosition, radioPosition,
-                overheadBlockCount);
-        double distance = calculatePropagationDistance(transmitterPosition, radioPosition);
+                overheadBlockCount, kilometersPerBlock);
+        double distance = calculatePropagationDistance(transmitterPosition, radioPosition, kilometersPerBlock);
         double fmRadius = calculateRadiusBlocks(powerW, hasAntenna, transmitterPosition.y, radioPosition.y);
         double distancePenalty = calculateDistanceSignalDbuv(distance, fmRadius)
                 - calculateDistanceSignalDbuv(distance, fmRadius * DAB_RADIUS_FACTOR);
@@ -116,7 +143,7 @@ public final class SignalMath {
                 - (underwater ? DAB_UNDERWATER_LOSS_DB : 0.0));
     }
 
-    public static double calculateSignalUpperBoundDbuv(
+    private static double calculateSignalUpperBoundDbuv(
             int powerW,
             int transmitterFrequencyKhz,
             int radioFrequencyKhz,
@@ -125,9 +152,10 @@ public final class SignalMath {
             int directionDegrees,
             Vec3 transmitterPosition,
             Vec3 radioPosition,
-            int overheadBlockCount
+            int overheadBlockCount,
+            double kilometersPerBlock
     ) {
-        double distanceBlocks = calculatePropagationDistance(transmitterPosition, radioPosition);
+        double distanceBlocks = calculatePropagationDistance(transmitterPosition, radioPosition, kilometersPerBlock);
         double detunePenaltyDb = calculateDetunePenaltyDb(Math.abs(transmitterFrequencyKhz - radioFrequencyKhz));
         double radiusBlocks = calculateRadiusBlocks(powerW, hasAntenna, transmitterPosition.y, radioPosition.y);
         double distanceSignalDbuv = calculateDistanceSignalDbuv(distanceBlocks, radiusBlocks);
@@ -174,12 +202,13 @@ public final class SignalMath {
         return baseRadius * transmitterHeightFactor * receiverHeightFactor;
     }
 
-    private static double calculatePropagationDistance(Vec3 transmitter, Vec3 receiver) {
+    private static double calculatePropagationDistance(Vec3 transmitter, Vec3 receiver, double kilometersPerBlock) {
         double dx = transmitter.x - receiver.x;
         double dz = transmitter.z - receiver.z;
         // A tower remains useful above the listener instead of its full height counting as ground range.
         double dy = Math.min(64.0, Math.abs(transmitter.y - receiver.y));
-        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+        return Math.sqrt(dx * dx + dy * dy + dz * dz)
+                * (kilometersPerBlock / Config.BROADCAST_REFERENCE_KM_PER_BLOCK);
     }
 
     private static double calculateDistanceSignalDbuv(double distanceBlocks, double radiusBlocks) {

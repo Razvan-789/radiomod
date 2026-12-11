@@ -9,10 +9,8 @@ import com.radiomod.blockentity.YagiAntennaBlockEntity;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -29,7 +27,7 @@ import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.ModList;
 
-/** Keeps orbital broadcasts independent of the lifetime of the Sable plot that originated them. */
+/** Keeps orbital broadcasts available from their last saved positions. */
 public final class OrbitFm extends SavedData {
     static final ResourceKey<Level> ORBIT = ResourceKey.create(Registries.DIMENSION,
             ResourceLocation.fromNamespaceAndPath("karman", "orbit"));
@@ -55,7 +53,7 @@ public final class OrbitFm extends SavedData {
 
     public static List<? extends TransmitterBlockEntity> broadcasts(Level level) {
         if (!(level instanceof ServerLevel ground) || !ground.dimension().equals(Level.OVERWORLD)
-                || !enabled() || !MovingRadioPositions.available() || ground.getServer().getLevel(ORBIT) == null)
+                || !enabled() || ground.getServer().getLevel(ORBIT) == null)
             return List.of();
         OrbitFm state = get(ground.getServer());
         if (state.cachedBroadcasts == null) state.cachedBroadcasts = List.copyOf(state.broadcasts.values());
@@ -63,11 +61,12 @@ public final class OrbitFm extends SavedData {
     }
 
     public static void tick(MinecraftServer server) {
-        if (!enabled() || !MovingRadioPositions.available()) return;
+        if (!enabled()) return;
         ServerLevel orbit = server.getLevel(ORBIT);
         if (orbit == null) return;
         OrbitFm state = get(server);
-        if (state.unavailable) return;
+        if (server.getTickCount() % 10 == 0) state.refreshStationary(orbit);
+        if (!MovingRadioPositions.available() || state.unavailable) return;
         Object container = MovingRadioPositions.plotContainer(orbit);
         if (container == null) return;
         if (container != state.observedContainer) {
@@ -77,6 +76,19 @@ public final class OrbitFm extends SavedData {
         }
         // The unload observer captures the exact final pose. Periodic sampling updates live reception.
         if (server.getTickCount() % 10 == 0) state.refresh(orbit, container);
+    }
+
+    private void refreshStationary(ServerLevel orbit) {
+        for (BlockPos pos : SignalNetwork.getTransmitters(orbit)) {
+            if (MovingRadioPositions.isOnContraption(orbit, pos)) continue;
+            var chunk = orbit.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null || !(chunk.getBlockEntities().get(pos) instanceof TransmitterBlockEntity tx)) continue;
+            BlockPos antennaPos = tx.getAntennaPos();
+            var antennaChunk = antennaPos == null ? null
+                    : orbit.getChunkSource().getChunkNow(antennaPos.getX() >> 4, antennaPos.getZ() >> 4);
+            var linked = antennaChunk == null ? null : antennaChunk.getBlockEntities().get(antennaPos);
+            saveBroadcast(orbit, tx, linked instanceof AntennaBlockEntity antenna ? antenna : null, null);
+        }
     }
 
     private void refresh(ServerLevel orbit, Object container) {
@@ -91,7 +103,7 @@ public final class OrbitFm extends SavedData {
     private void onPlotRemoved(ServerLevel orbit, Object subLevel, boolean unloading) {
         try {
             if (unloading) refreshPlot(orbit, subLevel);
-            else removeMissing(MovingRadioPositions.subLevelId(subLevel), Set.of());
+            else removePlot(MovingRadioPositions.subLevelId(subLevel));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
             Radio.LOGGER.warn("Could not update orbital FM on Sable plot removal", failure);
         }
@@ -109,49 +121,53 @@ public final class OrbitFm extends SavedData {
                 if (entity instanceof AntennaBlockEntity antenna) antennas.put(antenna.getBlockPos(), antenna);
             }
         }
-        Set<UUID> seen = new HashSet<>();
         for (TransmitterBlockEntity tx : transmitters) {
-            Vec3 txCenter = Vec3.atCenterOf(tx.getBlockPos());
-            Vec3 position = MovingRadioPositions.world(orbit, txCenter);
-            if (!Double.isFinite(position.lengthSqr()) || position.equals(txCenter)) continue;
-            UUID id = tx.orbitalBroadcastId();
-            AntennaBlockEntity antenna = antennas.get(tx.getAntennaPos());
-            boolean connected = antenna != null && !(antenna instanceof LoopAntennaBlockEntity)
-                    && !(antenna instanceof YagiAntennaBlockEntity) && tx.getBlockPos().equals(antenna.getLinkedTransmitterPos());
-            Vec3 center = connected ? Vec3.atCenterOf(antenna.getBlockPos()) : txCenter;
-            Vec3 origin = MovingRadioPositions.world(orbit, center);
-            Vec3 east = MovingRadioPositions.world(orbit, center.add(1, 0, 0)).subtract(origin);
-            Vec3 south = MovingRadioPositions.world(orbit, center.add(0, 0, 1)).subtract(origin);
-            int[] gains = new int[0];
-            if (connected && antenna instanceof DirectionalAntennaBlockEntity directional) {
-                gains = new int[DirectionalAntennaBlockEntity.SECTORS];
-                for (int i = 0; i < gains.length; i++) gains[i] = directional.gainAt(i);
-            }
-            CompoundTag settings = tx.saveWithoutMetadata(orbit.registryAccess());
-            settings.remove("FmPlus");
-            settings.remove("AntennaPos");
-            settings.remove("OrbitalBroadcastId");
-            var snapshot = new CompoundTag();
-            snapshot.putUUID("Id", id);
-            snapshot.putUUID("Plot", plot);
-            putVector(snapshot, "Position", origin);
-            putVector(snapshot, "East", east);
-            putVector(snapshot, "South", south);
-            snapshot.putBoolean("Antenna", connected);
-            snapshot.putIntArray("Gains", gains);
-            snapshot.put("Settings", settings);
-            Broadcast previous = broadcasts.get(id);
-            if (previous == null || !snapshot.equals(previous.data)) {
-                broadcasts.put(id, new Broadcast(snapshot, orbit.registryAccess()));
-                changed();
-            }
-            seen.add(id);
+            saveBroadcast(orbit, tx, antennas.get(tx.getAntennaPos()), plot);
         }
-        if (!chunks.isEmpty()) removeMissing(plot, seen);
     }
 
-    private void removeMissing(UUID plot, Set<UUID> seen) {
-        if (broadcasts.values().removeIf(tx -> tx.plot.equals(plot) && !seen.contains(tx.id))) changed();
+    private void saveBroadcast(ServerLevel orbit, TransmitterBlockEntity tx, AntennaBlockEntity antenna, UUID plot) {
+        UUID id = tx.orbitalBroadcastId();
+        Broadcast previous = broadcasts.get(id);
+        if (antenna == null && tx.getAntennaPos() != null && previous != null && previous.hasAntennaConnected()) {
+            BlockPos pos = tx.getAntennaPos();
+            if (orbit.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) return;
+        }
+        boolean connected = antenna != null && !antenna.isRemoved() && !(antenna instanceof LoopAntennaBlockEntity)
+                && !(antenna instanceof YagiAntennaBlockEntity) && tx.getBlockPos().equals(antenna.getLinkedTransmitterPos());
+        Vec3 center = Vec3.atCenterOf(connected ? antenna.getBlockPos() : tx.getBlockPos());
+        Vec3 origin = plot == null ? center : MovingRadioPositions.world(orbit, center);
+        if (!Double.isFinite(origin.lengthSqr()) || plot != null && origin.equals(center)) return;
+        Vec3 east = plot == null ? new Vec3(1, 0, 0)
+                : MovingRadioPositions.world(orbit, center.add(1, 0, 0)).subtract(origin);
+        Vec3 south = plot == null ? new Vec3(0, 0, 1)
+                : MovingRadioPositions.world(orbit, center.add(0, 0, 1)).subtract(origin);
+        int[] gains = new int[0];
+        if (connected && antenna instanceof DirectionalAntennaBlockEntity directional) {
+            gains = new int[DirectionalAntennaBlockEntity.SECTORS];
+            for (int i = 0; i < gains.length; i++) gains[i] = directional.gainAt(i);
+        }
+        CompoundTag settings = tx.saveWithoutMetadata(orbit.registryAccess());
+        settings.remove("FmPlus");
+        settings.remove("AntennaPos");
+        settings.remove("OrbitalBroadcastId");
+        var snapshot = new CompoundTag();
+        snapshot.putUUID("Id", id);
+        if (plot != null) snapshot.putUUID("Plot", plot);
+        putVector(snapshot, "Position", origin);
+        putVector(snapshot, "East", east);
+        putVector(snapshot, "South", south);
+        snapshot.putBoolean("Antenna", connected);
+        snapshot.putIntArray("Gains", gains);
+        snapshot.put("Settings", settings);
+        if (previous == null || !snapshot.equals(previous.data)) {
+            broadcasts.put(id, new Broadcast(snapshot, orbit.registryAccess()));
+            changed();
+        }
+    }
+
+    private void removePlot(UUID plot) {
+        if (broadcasts.values().removeIf(tx -> plot.equals(tx.plot))) changed();
     }
 
     public static void removeBroadcast(Level level, UUID id) {
@@ -164,7 +180,7 @@ public final class OrbitFm extends SavedData {
         OrbitFm state = new OrbitFm();
         for (Tag entry : tag.getList("Transmitters", Tag.TAG_COMPOUND)) {
             CompoundTag data = (CompoundTag) entry;
-            if (data.hasUUID("Id") && data.hasUUID("Plot")) {
+            if (data.hasUUID("Id")) {
                 Broadcast broadcast = new Broadcast(data, registries);
                 state.broadcasts.put(broadcast.id, broadcast);
             }
@@ -210,7 +226,7 @@ public final class OrbitFm extends SavedData {
             super(BlockPos.containing(vector(data, "Position")), Radio.TRANSMITTER_BLOCK.get().defaultBlockState());
             this.data = data;
             id = data.getUUID("Id");
-            plot = data.getUUID("Plot");
+            plot = data.hasUUID("Plot") ? data.getUUID("Plot") : null;
             position = vector(data, "Position");
             east = vector(data, "East");
             south = vector(data, "South");

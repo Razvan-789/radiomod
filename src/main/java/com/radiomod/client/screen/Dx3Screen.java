@@ -26,7 +26,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
+public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMapView.Host {
     private static final int WIDTH = 440;
     private static final int HEIGHT = 314;
     private static final int ROW_TOP = 65;
@@ -40,7 +40,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
     private static final int TEXT = 0xFFEDEDFC;
     private static final int DIM = 0xFFADB3C8;
 
-    private enum Filter { FM, DAB, PLUS, ALL, PLAYER }
+    private enum Filter { FM, DAB, PLUS, ALL, PLAYER, TII }
     private enum Sort { FREQUENCY, NAME, GROUP }
 
     private Filter filter = Filter.ALL;
@@ -51,6 +51,17 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
     private Button plusTab;
     private Button allTab;
     private Button playerTab;
+    private Button tiiTab, mapIn, mapOut, mapFit;
+    private final TiiMapView tiiMap = new TiiMapView();
+
+    @Override public TiiMapView tiiMap() { return tiiMap; }
+    @Override public int tiiContainerId() { return menu.containerId; }
+    @Override public boolean tiiVisible() { return filter == Filter.TII; }
+
+    @Override protected void containerTick() {
+        super.containerTick();
+        if (tiiVisible()) tiiMap.tick(menu.containerId);
+    }
     private Button previous;
     private Button next;
     private Button mute;
@@ -72,6 +83,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
     @Override
     public void removed() {
         dabArtwork.close();
+        tiiMap.close();
         super.removed();
     }
 
@@ -87,7 +99,11 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
         dabTab = tab("DAB", Filter.DAB, 84, 66);
         plusTab = tab("FM+", Filter.PLUS, 154, 74);
         allTab = tab("All stations", Filter.ALL, 232, 82);
-        playerTab = tab("Now Playing", Filter.PLAYER, 318, 108);
+        playerTab = tab("Now Playing", Filter.PLAYER, 318, 67);
+        tiiTab = tab("TII", Filter.TII, 389, 37);
+        mapIn = control(Component.literal("+"), button -> tiiMap.zoom(.8), 18, 68, 20, 17);
+        mapOut = control(Component.literal("−"), button -> tiiMap.zoom(1.25), 18, 87, 20, 17);
+        mapFit = control(Component.literal("Fit"), button -> tiiMap.fit(), 18, 106, 20, 17);
         control(Component.literal("Settings"), button -> DabArtworkView.openSettings(this, menu),
                 337, 10, 66, 18);
         control(Component.literal("×"), button -> onClose(), 408, 10, 20, 18);
@@ -159,6 +175,10 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
             graphics.fill(x + 14, y + 224, x + WIDTH - 14, y + 254, theme.panel());
             return;
         }
+        if (tiiVisible()) {
+            tiiMap.render(graphics, font, x + 14, y + 63, WIDTH - 28, 194, theme.accent());
+            return;
+        }
         int count = visibleStations().size();
         for (int row = 0; row < Math.min(rowCount(), Math.max(0, count - firstRow)); row++) {
             int rowY = y + ROW_TOP + row * rowHeight();
@@ -187,9 +207,10 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
             graphics.drawString(font, state != null && state.antenna() ? "ANTENNA LINKED" : "WEAK / NO ANTENNA",
                     134, 27, state != null && state.antenna() ? theme.accent() : 0xFFFFB982, false);
         }
-        graphics.drawString(font, Component.literal(filter == Filter.PLAYER ? "NOW PLAYING" : "STATIONS"),
+        graphics.drawString(font, Component.literal(tiiVisible() ? "TII MAP" : filter == Filter.PLAYER ? "NOW PLAYING" : "STATIONS"),
                 134, 15, theme.accent(), false);
         drawStatus(graphics);
+        if (tiiVisible()) return;
         if (filter == Filter.PLAYER) {
             renderPlayer(graphics);
             updateButtons();
@@ -235,6 +256,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
         }
         int x = (int) mouseX - leftPos;
         int y = (int) mouseY - topPos;
+        if (tiiVisible()) return super.mouseClicked(mouseX, mouseY, button) || tiiMap.click(mouseX, mouseY, button);
         if (filter == Filter.PLAYER && x >= 29 && x < 93 && y >= 83 && y < 147) {
             Dx3Station station = selectedStation();
             if (station != null && station.dab() && DabArtworkView.openSlideshow(this, menu)) return true;
@@ -264,13 +286,22 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (scrollY != 0 && filter != Filter.PLAYER && mouseX >= leftPos + 14 && mouseX < leftPos + WIDTH - 14
+        if (tiiVisible() && tiiMap.scroll(mouseX, mouseY, scrollY)) return true;
+        if (scrollY != 0 && !tiiVisible() && filter != Filter.PLAYER && mouseX >= leftPos + 14 && mouseX < leftPos + WIDTH - 14
                 && mouseY >= topPos + ROW_TOP && mouseY < topPos + ROW_TOP + rowCount() * rowHeight()) {
             int amount = Math.max(1, (int) Math.ceil(Math.abs(scrollY)));
             scrollRows(scrollY > 0 ? -amount : amount);
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        return tiiVisible() && tiiMap.drag(dx, dy, button) || super.mouseDragged(x, y, button, dx, dy);
+    }
+
+    @Override public boolean mouseReleased(double x, double y, int button) {
+        return tiiVisible() && tiiMap.release(button) || super.mouseReleased(x, y, button);
     }
 
     private void select(VisibleStation listed) {
@@ -352,6 +383,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
 
     private void chooseFilter(Filter nextFilter) {
         filter = nextFilter;
+        if (tiiVisible()) tiiMap.open();
         firstRow = 0;
         updateButtons();
     }
@@ -375,11 +407,13 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> {
         plusTab.active = filter != Filter.PLUS;
         allTab.active = filter != Filter.ALL;
         playerTab.active = filter != Filter.PLAYER;
-        previous.visible = filter != Filter.PLAYER;
-        next.visible = filter != Filter.PLAYER;
+        tiiTab.active = !tiiVisible();
+        mapIn.visible = mapOut.visible = mapFit.visible = tiiVisible();
+        previous.visible = filter != Filter.PLAYER && !tiiVisible();
+        next.visible = filter != Filter.PLAYER && !tiiVisible();
         previous.active = filter != Filter.PLAYER && firstRow > 0;
         next.active = filter != Filter.PLAYER && firstRow + rowCount() < visibleStations().size();
-        sortButton.visible = filter != Filter.PLAYER;
+        sortButton.visible = filter != Filter.PLAYER && !tiiVisible();
         sortButton.setMessage(sortLabel());
         linkButton.setMessage(linkLabel());
         int linkMode = linkMode();

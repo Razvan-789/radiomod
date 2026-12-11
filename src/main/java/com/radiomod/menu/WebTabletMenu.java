@@ -221,6 +221,20 @@ public class WebTabletMenu extends AbstractContainerMenu {
                     && level.getBlockEntity(pos) instanceof WebserverBlockEntity webserver ? webserver : null;
         } catch (IllegalArgumentException ignored) { return null; }
     }
+    private int lastTiiMapTick = -20;
+
+    public void requestTiiMap(ServerPlayer viewer, com.radiomod.network.RequestTiiMapPayload request) {
+        if (adsbMode || propagationMode || viewer.tickCount - lastTiiMapTick < 8) return;
+        var webserver = selected();
+        if (webserver == null || !(webserver.magicDab() || webserver.laptop() && laptopApp == 2)
+                || !(webserver.getLevel() instanceof ServerLevel level)) return;
+        lastTiiMapTick = viewer.tickCount;
+        var point = com.radiomod.signal.MovingRadioPositions.world(level, webserver.receivePos());
+        int frequency = com.radiomod.signal.DabChannel.byIndex(webserver.dabChannel()).frequencyKhz();
+        com.radiomod.server.TiiMap.send(viewer, request, level, point, frequency,
+                webserver.dabReception().tunedGroup(webserver), 0);
+    }
+
     private void sendAdsb(ServerPlayer serverPlayer) {
         lastSentTick = player.tickCount;
         List<SyncAdsbTabletPayload.Entry> servers = new ArrayList<>();

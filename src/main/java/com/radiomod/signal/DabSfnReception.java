@@ -91,7 +91,8 @@ public final class DabSfnReception {
                     aggregate.members.stream()
                             .sorted(Comparator.comparingDouble(Member::signalDbuv).reversed())
                             .map(member -> new TiiSignal(member.transmitter().getTiiCode(),
-                                    member.signalDbuv() - aggregate.strongestSignal))
+                                    member.signalDbuv() - aggregate.strongestSignal, member.signalDbuv(),
+                                    member.transmitter()))
                             .toList()));
         }
         return result;
@@ -102,7 +103,8 @@ public final class DabSfnReception {
                         double signalDbuv, double snrDb, int transmitterCount, List<TiiSignal> tiiSignals) {
     }
 
-    public record TiiSignal(String code, double relativeDb) {
+    public record TiiSignal(String code, double relativeDb, double signalDbuv,
+                            DabTransmitterBlockEntity transmitter) {
     }
 
     private record Member(DabTransmitterBlockEntity transmitter, double signalDbuv) {

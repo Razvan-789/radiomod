@@ -1,6 +1,8 @@
 package com.radiomod.menu;
 
 import com.radiomod.Radio;
+import com.radiomod.signal.SignalMath;
+import com.radiomod.signal.DabSfnReception;
 import com.radiomod.item.RadioItem;
 import com.radiomod.item.TechnisatRadioItem;
 import com.radiomod.blockentity.Dx3ReceiverBlockEntity;
@@ -132,6 +134,39 @@ public class Dx3Menu extends AbstractContainerMenu {
     public SyncTechnisatStatusPayload getTechnisatStatus() { return technisatStatus; }
     public void setTechnisatStatus(SyncTechnisatStatusPayload status) {
         if (technisat && player.level().isClientSide()) technisatStatus = status;
+    }
+
+    private int lastTiiMapTick = -20;
+
+    public void requestTiiMap(ServerPlayer viewer, com.radiomod.network.RequestTiiMapPayload request) {
+        if (technisat || viewer.tickCount - lastTiiMapTick < 8) return;
+        lastTiiMapTick = viewer.tickCount;
+        var block = receiver();
+        if (isReceiver() && block == null) return;
+        boolean dab = block == null ? RadioItem.isDx3Selected(viewer) && RadioItem.getMode(viewer) == RadioItem.MODE_DAB
+                : block.isDab();
+        var level = viewer.serverLevel();
+        var point = block == null ? viewer.position() : block.receptionPoint();
+        int frequency = dab ? DabChannel.byIndex(block == null
+                ? RadioItem.getDabChannelIndex(viewer) : block.getChannelIndex()).frequencyKhz() : 0;
+        var group = dab ? tunedTiiGroup(viewer, block, point, frequency) : null;
+        com.radiomod.server.TiiMap.send(viewer, request, level, point, frequency, group,
+                block == null ? 0 : block.receiverLossDb());
+    }
+
+    private DabSfnReception.Group tunedTiiGroup(ServerPlayer viewer, Dx3ReceiverBlockEntity block,
+                                                net.minecraft.world.phys.Vec3 point, int frequency) {
+        String mux = block == null ? RadioItem.getDabStationMux(viewer) : block.getMux();
+        String sid = block == null ? RadioItem.getDabStationSid(viewer) : block.getSid();
+        int overhead = SignalMath.countOverheadBlocks(viewer.level(), point);
+        var groups = block == null ? DabSfnReception.scan(viewer, overhead, frequency)
+                : DabSfnReception.scan(viewer.level(), point, overhead, frequency, false,
+                        block.getAntennaPos(), block.getBlockPos());
+        return groups.stream().filter(group -> group.frequencyKhz() == frequency
+                && (mux.isBlank() || mux.equals(group.ensemble().name()))
+                && (sid.isBlank() || group.ensemble().stations().stream()
+                        .anyMatch(station -> sid.equalsIgnoreCase(station.sid()))))
+                .max(java.util.Comparator.comparingDouble(DabSfnReception.Group::signalDbuv)).orElse(null);
     }
 
     private Dx3ReceiverBlockEntity receiver() {

@@ -3,6 +3,7 @@ package com.radiomod;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 public class Config {
+    public static final double BROADCAST_REFERENCE_KM_PER_BLOCK = 0.05;
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
     private static final double MIN_KILOMETERS_PER_BLOCK = 0.000001D;
     private static final double MAX_KILOMETERS_PER_BLOCK = 10.0D;

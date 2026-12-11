@@ -17,7 +17,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import net.minecraft.nbt.CompoundTag;
@@ -40,12 +43,24 @@ public final class TerrainSurvey {
     private static final int MAX_TRACE_CELLS = 4096;
     private static final int TRACE_CELLS_PER_TICK = 8192;
     private static final int MAX_CACHED_PATHS = 8192;
+    private static final int MAX_DEFERRED_PATHS = 128;
+    private static final int PATH_REUSE_BLOCKS = 32;
+    private static final int PATH_REUSE_HEIGHT = 8;
     private static final double ENDPOINT_CLEARANCE = 12.0;
     private static final double ENDPOINT_BLEND = 64.0;
     private static volatile TerrainSurvey active;
 
     final Map<String, Dimension> dimensions = new ConcurrentHashMap<>();
     private final LinkedHashMap<PathKey, Double> pathLoss = new LinkedHashMap<>(256, 0.75f, true);
+    private final LinkedHashMap<PathKey, PathSample> nearbyLoss = new LinkedHashMap<>(256, 0.75f, true);
+    private final Map<PathKey, CompletableFuture<Double>> deferredPaths = new LinkedHashMap<>();
+    private final ThreadPoolExecutor pathWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(MAX_DEFERRED_PATHS), task -> {
+                Thread thread = new Thread(task, "radio-terrain-paths");
+                thread.setDaemon(true);
+                thread.setPriority(Thread.MIN_PRIORITY);
+                return thread;
+            });
     private final Thread worker;
     private final TerrainPreview preview;
     private volatile List<Marker> markers = List.of();
@@ -84,6 +99,7 @@ public final class TerrainSurvey {
         if (survey == null) return;
         survey.running = false;
         survey.worker.interrupt();
+        survey.pathWorker.shutdownNow();
         if (survey.preview != null) survey.preview.close();
     }
 
@@ -92,6 +108,7 @@ public final class TerrainSurvey {
         if (survey == null) return;
         survey.paused = server.getPlayerCount() != 0;
         survey.traceBudget = TRACE_CELLS_PER_TICK;
+        survey.collectPaths();
         if (survey.preview != null && ++survey.ticks % 20 == 1) survey.updateMarkers(server);
     }
 
@@ -227,21 +244,79 @@ public final class TerrainSurvey {
         if (terrain == null || terrain.tiles.isEmpty()) return 0;
         Vec3 start = quantize(source);
         Vec3 end = quantize(receiver);
-        long revision = terrainRevision;
-        if (pathRevision != revision) {
-            pathLoss.clear();
-            pathRevision = revision;
-        }
+        invalidatePaths();
         PathKey key = new PathKey(dimension, start, end, frequencyKhz);
         Double cached = pathLoss.get(key);
         if (cached != null) return cached;
         int cost = traceCost(start, end);
-        if (cost > MAX_TRACE_CELLS || cost > traceBudget) return 0;
+        if (cost > MAX_TRACE_CELLS) return 0;
+        if (cost > traceBudget) {
+            double nearby = nearbyPathLoss(key);
+            if (deferredPaths.size() < MAX_DEFERRED_PATHS) {
+                deferredPaths.computeIfAbsent(key, path -> CompletableFuture.supplyAsync(
+                        () -> trace(terrain, start, end, frequencyKhz, null), pathWorker));
+            }
+            return nearby;
+        }
         traceBudget -= cost;
         double loss = trace(terrain, start, end, frequencyKhz, null);
+        rememberPath(key, loss);
+        return loss;
+    }
+
+    private void invalidatePaths() {
+        long revision = terrainRevision;
+        if (pathRevision == revision) return;
+        pathLoss.clear();
+        nearbyLoss.clear();
+        deferredPaths.values().forEach(future -> future.cancel(false));
+        deferredPaths.clear();
+        pathWorker.getQueue().clear();
+        pathRevision = revision;
+    }
+
+    private void collectPaths() {
+        invalidatePaths();
+        for (var iterator = deferredPaths.entrySet().iterator(); iterator.hasNext();) {
+            var entry = iterator.next();
+            var future = entry.getValue();
+            if (!future.isDone()) continue;
+            if (!future.isCompletedExceptionally()) rememberPath(entry.getKey(), future.join());
+            iterator.remove();
+        }
+    }
+
+    private void rememberPath(PathKey key, double loss) {
         pathLoss.put(key, loss);
         if (pathLoss.size() > MAX_CACHED_PATHS) pathLoss.pollFirstEntry();
+        nearbyLoss.put(key.withReceiver(receiverBucket(key.receiver)), new PathSample(key.receiver, loss));
+        if (nearbyLoss.size() > MAX_CACHED_PATHS) nearbyLoss.pollFirstEntry();
+    }
+
+    private double nearbyPathLoss(PathKey key) {
+        Vec3 center = receiverBucket(key.receiver);
+        double nearest = PATH_REUSE_BLOCKS * PATH_REUSE_BLOCKS;
+        double loss = 0;
+        for (int x = -1; x <= 1; x++) {
+            for (int y = -1; y <= 1; y++) {
+                for (int z = -1; z <= 1; z++) {
+                    PathSample sample = nearbyLoss.get(key.withReceiver(center.add(
+                            x * PATH_REUSE_BLOCKS, y * PATH_REUSE_HEIGHT, z * PATH_REUSE_BLOCKS)));
+                    if (sample == null || Math.abs(sample.receiver.y - key.receiver.y) > PATH_REUSE_HEIGHT) continue;
+                    double distance = key.receiver.distanceToSqr(sample.receiver);
+                    if (distance > nearest) continue;
+                    nearest = distance;
+                    loss = sample.loss;
+                }
+            }
+        }
         return loss;
+    }
+
+    private static Vec3 receiverBucket(Vec3 point) {
+        return new Vec3(Math.floor(point.x / PATH_REUSE_BLOCKS) * PATH_REUSE_BLOCKS,
+                Math.floor(point.y / PATH_REUSE_HEIGHT) * PATH_REUSE_HEIGHT,
+                Math.floor(point.z / PATH_REUSE_BLOCKS) * PATH_REUSE_BLOCKS);
     }
 
     private static Vec3 quantize(Vec3 point) {
@@ -271,6 +346,23 @@ public final class TerrainSurvey {
             return null;
         return new Dimension(terrain.regions, terrain.cache, terrain.scanner, terrain.minY, terrain.bits,
                 true, Map.copyOf(terrain.tiles));
+    }
+
+    static short[] mapHeights(ServerLevel level, int x, int z, int horizontalSpan, int verticalSpan,
+                              int columns, int rows) {
+        TerrainSurvey survey = active;
+        Dimension terrain = survey == null ? null : survey.dimensions.get(level.dimension().location().toString());
+        short[] heights = new short[columns * rows];
+        for (int row = 0; row < rows; row++) {
+            int worldZ = z + (int) ((row + 0.5) * verticalSpan / rows);
+            for (int column = 0; column < columns; column++) {
+                int worldX = x + (int) ((column + 0.5) * horizontalSpan / columns);
+                heights[row * columns + column] = terrain == null ? TerrainRegion.UNKNOWN
+                        : terrain.height(Math.floorDiv(worldX, TerrainRegion.CELL_SIZE),
+                                Math.floorDiv(worldZ, TerrainRegion.CELL_SIZE));
+            }
+        }
+        return heights;
     }
 
     static double coverageLoss(Dimension terrain, Vec3 source, Vec3 receiver, int frequencyKhz, double baselineSnr) {
@@ -371,7 +463,12 @@ public final class TerrainSurvey {
     record Profile(Vec3 start, Vec3 end, double distance, boolean lossEnabled, double lossDb,
                    List<ProfileCell> cells) { }
     record ProfileCell(double from, double to, Integer height, boolean checked, boolean obstructed) { }
-    private record PathKey(String dimension, Vec3 source, Vec3 receiver, int frequency) { }
+    private record PathKey(String dimension, Vec3 source, Vec3 receiver, int frequency) {
+        PathKey withReceiver(Vec3 position) {
+            return new PathKey(dimension, source, position, frequency);
+        }
+    }
+    private record PathSample(Vec3 receiver, double loss) { }
 
     record Dimension(Path regions, Path cache, ChunkScanAccess scanner, int minY, int bits, boolean lossEnabled,
                      Map<Long, TerrainRegion> tiles) {
