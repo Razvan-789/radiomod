@@ -156,6 +156,7 @@ import com.radiomod.network.WebTabletActionPayload;
 import com.radiomod.network.SyncWebTabletPayload;
 import com.radiomod.server.AudioUploadManager;
 import com.radiomod.server.TransmitterPresets;
+import com.radiomod.server.TerrainSurvey;
 import com.radiomod.server.LinkLineSnapshot;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -191,6 +192,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -970,7 +972,13 @@ public class Radio {
     }
 
     @SubscribeEvent
+    public void onServerStarted(ServerStartedEvent event) {
+        TerrainSurvey.start(event.getServer());
+    }
+
+    @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
+        TerrainSurvey.stop();
         if (net.neoforged.fml.ModList.get().isLoaded("squaremap"))
             SquaremapHooks.stop();
         AudioRelayManager.stopAll();
@@ -981,6 +989,7 @@ public class Radio {
     @SubscribeEvent
     public void onServerTick(net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) {
         com.radiomod.signal.OrbitFm.tick(event.getServer());
+        TerrainSurvey.tick(event.getServer());
         if (net.neoforged.fml.ModList.get().isLoaded("squaremap"))
             SquaremapHooks.tick(event.getServer());
     }

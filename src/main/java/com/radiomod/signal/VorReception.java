@@ -2,6 +2,7 @@ package com.radiomod.signal;
 
 import com.radiomod.Config;
 import com.radiomod.blockentity.VorTransmitterBlockEntity;
+import com.radiomod.server.TerrainSurvey;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
@@ -34,6 +35,7 @@ public final class VorReception {
             double snrDb = 24 * (1 - Math.pow(horizontalKm / maximumRangeKm, 1.35))
                     - Math.min(18, transmitterOverhead * 2.5)
                     - Math.min(12, listenerOverhead * 1.5);
+            snrDb -= TerrainSurvey.lossDb(level, source, listener, frequencyKhz, snrDb);
             if (snrDb < 0) continue;
             int radial = Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(dx, -dz))), 360);
             boolean dme = vor.hasDmeAttached();

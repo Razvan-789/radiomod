@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radio+ Terrain</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto;
+  background: #10191d; color: #e6eee8; font: 14px system-ui, sans-serif }
+header, footer { padding: .75rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem }
+header { background: #19272a; border-bottom: 1px solid #395050 }
+h1 { margin: 0; font-size: 19px }
+label { display: flex; align-items: center; gap: .5rem }
+select, button { background: #25383a; border: 1px solid #587071; color: inherit; border-radius: 4px; padding: .4rem .6rem }
+canvas { display: block; width: 100%; height: 100%; min-height: 0; touch-action: none; cursor: grab }
+canvas:active { cursor: grabbing }
+#status, footer { color: #b7c8c0 }
+#location { margin-left: auto }
+.player { color: #9ce8ff }
+.transmitter { color: #ffd58a }
+</style>
+</head>
+<body>
+<header>
+<h1>Radio+ Terrain</h1>
+<label>Dimension <select id="dimension"></select></label>
+<button id="center">Center on markers</button>
+<span id="status" role="status">Connecting…</span>
+</header>
+<canvas id="map" aria-label="Terrain contour map with transmitter and player positions"></canvas>
+<footer><span class="player">● Players</span><span class="transmitter">◆ Transmitters</span>
+<span>20-block contours · Drag to pan · Scroll to zoom</span><span id="location"></span></footer>
+<script>
+const map = document.querySelector('#map');
+const ctx = map.getContext('2d');
+const dimension = document.querySelector('#dimension');
+const status = document.querySelector('#status');
+const locationText = document.querySelector('#location');
+const regions = new Map();
+const regionSize = 512;
+const cacheLimit = 96;
+const unknown = -32768;
+let markers = [], centerX = 0, centerZ = 0, scale = 1, initialized = false;
+let drag, pending = 0, viewWidth, viewHeight;
+const worldX = x => centerX + (x - viewWidth / 2) / scale;
+const worldZ = z => centerZ + (z - viewHeight / 2) / scale;
+const screenX = x => (x - centerX) * scale + viewWidth / 2;
+const screenZ = z => (z - centerZ) * scale + viewHeight / 2;
+
+function terrainImage(data) {
+  const size = 128;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = size;
+  const g = tile.getContext('2d');
+  const pixels = g.createImageData(size, size);
+  const height = (x, z) => data.getInt16((z * size + x) * 2);
+  for (let z = 0; z < size; z++) {
+    for (let x = 0; x < size; x++) {
+      const current = height(x, z);
+      if (current === unknown) continue;
+      const west = height(Math.max(0, x - 1), z);
+      const north = height(x, Math.max(0, z - 1));
+      const slope = (west === unknown ? 0 : current - west) + (north === unknown ? 0 : current - north);
+      const shade = Math.max(-28, Math.min(42, slope * 2));
+      const elevation = Math.max(0, Math.min(1, (current - 55) / 230));
+      const line = [west, north].some(other => other !== unknown &&
+        Math.floor(other / 20) !== Math.floor(current / 20));
+      const offset = (z * size + x) * 4;
+      pixels.data[offset] = 38 + elevation * 114 + shade + (line ? 40 : 0);
+      pixels.data[offset + 1] = 69 + elevation * 71 + shade + (line ? 34 : 0);
+      pixels.data[offset + 2] = 56 + elevation * 61 + shade + (line ? 23 : 0);
+      pixels.data[offset + 3] = 255;
+    }
+  }
+  g.putImageData(pixels, 0, 0);
+  return tile;
+}
+
+function requestTile(x, z) {
+  const key = dimension.value + '&' + x + '&' + z;
+  let tile = regions.get(key);
+  if (!tile) {
+    tile = { expires: 0, busy: false, image: null };
+    regions.set(key, tile);
+    if (regions.size > cacheLimit) regions.delete(regions.keys().next().value);
+  }
+  if (!tile.busy && pending < 4 && Date.now() >= tile.expires) {
+    tile.busy = true;
+    pending++;
+    fetch('/tile?' + encodeURIComponent(dimension.value) + '&' + x + '&' + z)
+      .then(async response => {
+        if (response.status === 404) tile.image = null;
+        if (response.ok) {
+          const data = await response.arrayBuffer();
+          if (data.byteLength === 32768) tile.image = terrainImage(new DataView(data));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        tile.busy = false;
+        tile.expires = Date.now() + 15000;
+        pending--;
+        requestDraw();
+      });
+  }
+  return tile.image;
+}
+
+let drawQueued = false;
+function requestDraw() {
+  if (drawQueued) return;
+  drawQueued = true;
+  requestAnimationFrame(() => { drawQueued = false; draw(); });
+}
+
+function draw() {
+  const { width, height } = map.getBoundingClientRect();
+  viewWidth = width;
+  viewHeight = height;
+  const ratio = window.devicePixelRatio || 1;
+  if (map.width !== Math.round(width * ratio) || map.height !== Math.round(height * ratio)) {
+    map.width = Math.round(width * ratio);
+    map.height = Math.round(height * ratio);
+  }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  if (!dimension.value || width === 0 || height === 0) return;
+  const axis = value => Math.floor(value / regionSize);
+  ctx.imageSmoothingEnabled = false;
+  for (let z = axis(worldZ(0)); z <= axis(worldZ(height)); z++) {
+    for (let x = axis(worldX(0)); x <= axis(worldX(width)); x++) {
+      const image = requestTile(x, z);
+      const left = screenX(x * regionSize), top = screenZ(z * regionSize);
+      if (image) ctx.drawImage(image, left, top, regionSize * scale, regionSize * scale);
+      ctx.strokeStyle = '#ffffff19';
+      ctx.strokeRect(left, top, regionSize * scale, regionSize * scale);
+    }
+  }
+  ctx.font = '12px system-ui';
+  for (const marker of markers) {
+    if (marker.dimension !== dimension.value) continue;
+    const x = screenX(marker.x), z = screenZ(marker.z);
+    const player = marker.kind === 'Player';
+    ctx.fillStyle = player ? '#9ce8ff' : '#ffd58a';
+    ctx.beginPath();
+    if (player) {
+      ctx.arc(x, z, 4, 0, Math.PI * 2);
+    } else {
+      ctx.moveTo(x, z - 5);
+      ctx.lineTo(x + 5, z);
+      ctx.lineTo(x, z + 5);
+      ctx.lineTo(x - 5, z);
+      ctx.closePath();
+    }
+    ctx.fill();
+    const label = marker.name + ' · ' + [marker.x, marker.y, marker.z].map(Math.floor).join(', ');
+    ctx.strokeStyle = '#10191d';
+    ctx.lineWidth = 3;
+    ctx.strokeText(label, x + 8, z - 4);
+    ctx.fillText(label, x + 8, z - 4);
+    ctx.lineWidth = 1;
+  }
+}
+
+function centerOnMarkers() {
+  const marker = markers.find(marker => marker.dimension === dimension.value);
+  centerX = marker ? marker.x : 0;
+  centerZ = marker ? marker.z : 0;
+  requestDraw();
+}
+
+async function updateState() {
+  try {
+    const response = await fetch('/state');
+    if (!response.ok) throw new Error();
+    const state = await response.json();
+    markers = state.markers;
+    if (state.dimensions.join() !== Array.from(dimension.options, option => option.value).join()) {
+      const previous = dimension.value || 'minecraft:overworld';
+      dimension.replaceChildren(...state.dimensions.map(value => new Option(value, value)));
+      if (state.dimensions.includes(previous)) dimension.value = previous;
+    }
+    status.textContent = state.paused ? 'Economy mode · survey paused' : 'Survey enabled · server empty';
+    if (!initialized) { initialized = true; centerOnMarkers(); }
+    requestDraw();
+  } catch {
+    status.textContent = 'Server unavailable';
+  }
+}
+
+map.addEventListener('pointerdown', event => {
+  map.setPointerCapture(event.pointerId);
+  drag = [event.clientX, event.clientY, centerX, centerZ];
+});
+map.addEventListener('pointermove', event => {
+  if (drag) {
+    centerX = drag[2] - (event.clientX - drag[0]) / scale;
+    centerZ = drag[3] - (event.clientY - drag[1]) / scale;
+    requestDraw();
+  }
+  locationText.textContent = 'X ' + Math.floor(worldX(event.offsetX)) + '  Z ' + Math.floor(worldZ(event.offsetY));
+});
+map.addEventListener('lostpointercapture', () => { drag = null; });
+map.addEventListener('wheel', event => {
+  event.preventDefault();
+  const x = worldX(event.offsetX), z = worldZ(event.offsetY);
+  const minimum = Math.max(.125, Math.max(viewWidth, viewHeight) / (regionSize * 7));
+  scale = Math.max(minimum, Math.min(8, scale * (event.deltaY < 0 ? 1.25 : .8)));
+  centerX += x - worldX(event.offsetX);
+  centerZ += z - worldZ(event.offsetY);
+  requestDraw();
+}, { passive: false });
+document.querySelector('#center').onclick = centerOnMarkers;
+dimension.onchange = centerOnMarkers;
+new ResizeObserver(requestDraw).observe(map);
+updateState();
+setInterval(updateState, 2000);
+</script>
+</body>
+</html>

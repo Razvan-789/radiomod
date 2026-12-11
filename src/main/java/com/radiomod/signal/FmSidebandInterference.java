@@ -77,11 +77,7 @@ public final class FmSidebandInterference {
                 }
                 if (fraction <= 0) continue;
                 if (overhead < 0) overhead = SignalMath.countOverheadBlocks(level, receiver);
-                double strength = SignalMath.calculateSignalDbuv(other.getPowerW(), frequency, frequency,
-                        other.hasAntennaConnected(), other.isDirectionalEnabled(), other.getDirectionDegrees(),
-                        Vec3.atCenterOf(pos), receiver, overhead, underwater) + other.antennaGainToward(receiver);
-                strength = MeteorScatter.signal(level, other, receiver, frequency, strength, underwater);
-                strength = SignalMath.applyFmEnvironment(level, receiver, strength);
+                double strength = FmReception.signal(level, other, receiver, frequency, overhead, underwater);
                 relativePower += fraction * Math.pow(10, (strength - noise) / 10);
             }
         }

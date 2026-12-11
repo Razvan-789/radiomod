@@ -4,6 +4,7 @@ import com.radiomod.Config;
 import com.radiomod.blockentity.AdsbReceiverBlockEntity;
 import com.radiomod.blockentity.AdsbServerBlockEntity;
 import com.radiomod.item.AdsbTransponderItem;
+import com.radiomod.server.TerrainSurvey;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -30,6 +31,7 @@ import net.neoforged.neoforge.event.level.ChunkEvent;
 
 /** Loaded-entity ADS-B contacts and height-limited digital reception. */
 public final class AdsbReception {
+    private static final int FREQUENCY_KHZ = 1_090_000;
     public static final double MAX_RANGE_KM = 280.0;
     private static final Map<ServerLevel, Cache> CACHES = new WeakHashMap<>();
     private static final Map<ServerLevel, Cache> PLOT_CACHES = new WeakHashMap<>();
@@ -96,6 +98,7 @@ public final class AdsbReception {
             if (distanceKm > rangeKm) continue;
             double snr = 24 * (1 - Math.pow(distanceKm / rangeKm, 1.35))
                     - Math.min(12, overhead * 1.5);
+            snr -= TerrainSurvey.lossDb(level, source, position, FREQUENCY_KHZ, snr);
             if (snr < 0) continue;
             contacts.add(new Contact(broadcast.sourceId(), broadcast.identifier(), broadcast.operator(),
                     broadcast.carrier(), (int) Math.floor(source.x), (int) Math.floor(source.y),
@@ -127,6 +130,7 @@ public final class AdsbReception {
             double antennaGain = SignalMath.linkedAntennaGainDb(level, antenna, receiver.getBlockPos(), source);
             double snr = 24 * (1 - Math.pow(distanceKm / rangeKm, 1.35))
                     + antennaGain - Math.min(12, overhead * 1.5) - Math.min(18, serverOverhead * 2.5);
+            snr -= TerrainSurvey.lossDb(level, source, center, FREQUENCY_KHZ, snr);
             if (snr < 0) continue;
             contacts.add(new Contact(broadcast.sourceId(), broadcast.identifier(), broadcast.operator(), broadcast.carrier(),
                     (int) Math.floor(source.x), (int) Math.floor(source.y), (int) Math.floor(source.z),

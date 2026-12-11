@@ -1,6 +1,7 @@
 package com.radiomod.signal;
 
 import com.radiomod.blockentity.TransmitterBlockEntity;
+import com.radiomod.server.TerrainSurvey;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
@@ -36,15 +37,23 @@ public final class FmReception {
                             broadcast.position.z - receiver.z));
             double directionLoss = SignalMath.calculateDirectionalityPenaltyDb(tx.isDirectionalEnabled(),
                     tx.getDirectionDegrees(), broadcast.position, broadcast.localTarget(receiver));
-            return SignalMath.calculateOrbitalFmDbuv(tx.getPowerW(), tx.hasAntennaConnected(),
+            double signal = SignalMath.calculateOrbitalFmDbuv(tx.getPowerW(), tx.hasAntennaConnected(),
                     tx.getFrequencyKhz(), frequency, broadcast.position, receiver, overhead, underwater,
                     loss + directionLoss) + tx.antennaGainToward(receiver);
+            return signal - TerrainSurvey.lossDb(level, broadcast.position, receiver, tx.getFrequencyKhz(),
+                    SignalMath.calculateSnrDb(signal, SignalMath.calculateNoiseFloorDbuv(receiver)));
         }
+        boolean connected = tx.hasAntennaConnected();
         double signal = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(), frequency,
-                tx.hasAntennaConnected(), tx.isDirectionalEnabled(), tx.getDirectionDegrees(), position(tx), receiver,
+                connected, tx.isDirectionalEnabled(), tx.getDirectionDegrees(), position(tx), receiver,
                 overhead, underwater) + tx.antennaGainToward(receiver);
+        double environmentLoss = ReceptionEnvironment.sample(level, receiver).multipath() * 1.5;
+        double snr = SignalMath.calculateSnrDb(signal - environmentLoss, SignalMath.calculateNoiseFloorDbuv(receiver));
+        BlockPos antenna = connected ? tx.getAntennaPos() : tx.getBlockPos();
+        signal -= TerrainSurvey.lossDb(level, MovingRadioPositions.world(level, antenna),
+                receiver, tx.getFrequencyKhz(), snr);
         signal = MeteorScatter.signal(level, tx, receiver, frequency, signal, underwater);
-        return SignalMath.applyFmEnvironment(level, receiver, signal);
+        return signal - environmentLoss;
     }
 
     static double weatherLoss(double rain, double thunder, double height, double horizontalDistance) {

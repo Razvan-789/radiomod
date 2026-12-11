@@ -23,6 +23,13 @@ public class Config {
                     "Existing files remain accessible if this is lowered below their current total.")
             .defineInRange("maxAudioStorageMiB", 512, 128, 16384);
 
+    public static final ModConfigSpec.BooleanValue TERRAIN_SURVEY = BUILDER
+            .comment("Index saved terrain on a dedicated server while it is empty, and use cached terrain for reception.")
+            .define("terrainSurvey", true);
+    public static final ModConfigSpec.IntValue TERRAIN_MAP_PORT = BUILDER
+            .comment("Localhost port for the temporary terrain map. Set to 0 to disable the map.")
+            .defineInRange("terrainMapPort", 28120, 0, 65535);
+
     static final ModConfigSpec SPEC = BUILDER.build();
 
     private static final ModConfigSpec.Builder CLIENT = new ModConfigSpec.Builder();

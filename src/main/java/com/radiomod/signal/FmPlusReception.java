@@ -28,9 +28,8 @@ public final class FmPlusReception {
         return analogSignal(p, tx) + multipath * 1.5 + tx.fmPlus.injectionDb;
     }
     public static double analogSignal(Player p, TransmitterBlockEntity tx) {
-        double rf=SignalMath.calculateSignalDbuv(tx.getPowerW(),tx.getFrequencyKhz(),tx.getFrequencyKhz(),tx.hasAntennaConnected(),tx.isDirectionalEnabled(),tx.getDirectionDegrees(),Vec3.atCenterOf(tx.getBlockPos()),p.position(),SignalMath.countOverheadBlocks(p.level(),p.position()),p.isUnderWater())+tx.antennaGainToward(p.position());
-        rf = MeteorScatter.signal(p.level(), tx, p.position(), tx.getFrequencyKhz(), rf, p.isUnderWater());
-        return SignalMath.applyFmEnvironment(p.level(), p.position(), rf);
+        return FmReception.signal(p.level(), tx, p.position(), tx.getFrequencyKhz(),
+                SignalMath.countOverheadBlocks(p.level(), p.position()), p.isUnderWater());
     }
     public static double snr(Player player, TransmitterBlockEntity tx, double signal) {
         return snr(player.level(), player.position(), player.isUnderWater(), tx, signal,

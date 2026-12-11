@@ -2,6 +2,7 @@ package com.radiomod.signal;
 
 import com.radiomod.blockentity.DabServerBlockEntity;
 import com.radiomod.blockentity.DabTransmitterBlockEntity;
+import com.radiomod.server.TerrainSurvey;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -58,16 +59,22 @@ public final class DabSfnReception {
             }
             int frequency = transmitter.getFrequencyKhz();
             int receiveFrequency = receiverFrequencyKhz > 0 ? receiverFrequencyKhz : frequency;
+            boolean connected = transmitter.hasAntennaConnected();
             double signal = SignalMath.calculateDabSignalDbuv(transmitter.getPowerW(), frequency,
-                    receiveFrequency, transmitter.hasAntennaConnected(), transmitter.isDirectionalEnabled(),
+                    receiveFrequency, connected, transmitter.isDirectionalEnabled(),
                     transmitter.getDirectionDegrees(), Vec3.atCenterOf(pos), receiver, overhead, underwater)
                     + transmitter.antennaGainToward(receiver);
-            if (Math.abs(frequency - receiveFrequency) < 800)
-                signal = PropagationEffects.dab(level, pos, receiver, frequency, signal, underwater);
+            double receiveGain = 0;
             if (receiverBlockPos != null) {
-                signal += SignalMath.linkedAntennaGainDb(level, receiverAntennaPos,
+                receiveGain = SignalMath.linkedAntennaGainDb(level, receiverAntennaPos,
                         receiverBlockPos, Vec3.atCenterOf(pos));
             }
+            BlockPos antenna = connected ? transmitter.getAntennaPos() : pos;
+            signal -= TerrainSurvey.lossDb(level, MovingRadioPositions.world(level, antenna), receiver,
+                    frequency, SignalMath.calculateDabSnrDb(signal + receiveGain, noise));
+            if (Math.abs(frequency - receiveFrequency) < 800)
+                signal = PropagationEffects.dab(level, pos, receiver, frequency, signal, underwater);
+            signal += receiveGain;
             String key = frequency + ":" + transmitter.getEnsembleId() + ":" + transmitter.getSfnIdentity();
             if (ensemble.stations().stream().anyMatch(station -> station.version() == null))
                 key += ":" + transmitter.getDabVersion();
