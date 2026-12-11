@@ -2,6 +2,7 @@ package com.radiomod;
 
 import com.mojang.logging.LogUtils;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.radiomod.block.AntennaBlock;
 import net.minecraft.world.InteractionHand;
 import com.radiomod.block.LoopAntennaBlock;
@@ -75,6 +76,7 @@ import com.radiomod.network.SetDabEnsembleNamePayload;
 import com.radiomod.network.SetDabServerConfigPayload;
 import com.radiomod.network.SetDrmTextPayload;
 import com.radiomod.network.SiteNameActionPayload;
+import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import com.radiomod.network.SyncSiteNamePayload;
 import com.radiomod.network.SetFmRdsConfigPayload;
 import com.radiomod.network.UploadAudioChunkPayload;
@@ -997,6 +999,28 @@ public class Radio {
     @SubscribeEvent
     public void onRegisterCommands(RegisterCommandsEvent event) {
         var root = Commands.literal("radiomod").requires(source -> source.hasPermission(2));
+        root.then(Commands.literal("blocksperkm")
+                .executes(context -> {
+                    context.getSource().sendSuccess(Radio::distanceScaleMessage, false);
+                    return 1;
+                }).then(Commands.argument("blocks", DoubleArgumentType.doubleArg(0.1, 1_000_000))
+                        .executes(context -> {
+                            Config.setBlocksPerKilometer(DoubleArgumentType.getDouble(context, "blocks"));
+                            context.getSource().sendSuccess(Radio::distanceScaleMessage, true);
+                            return 1;
+                        })));
+        root.then(Commands.literal("coverage")
+                .then(Commands.literal("full").executes(context -> {
+                    var source = context.getSource();
+                    return SquaremapHooks.scheduleFull(source::sendSystemMessage) ? 1 : 0;
+                }))
+                .then(Commands.literal("generate")
+                        .then(Commands.argument("transmitter", BlockPosArgument.blockPos()).executes(context -> {
+                            var source = context.getSource();
+                            return SquaremapHooks.request(source.getLevel(), BlockPosArgument.getLoadedBlockPos(context, "transmitter"),
+                                    source::sendSystemMessage) ? 1 : 0;
+                        }))));
+
         root.then(Commands.literal("meteorscatter").executes(context -> {
             context.getSource().sendSuccess(() -> Component.literal(MeteorScatter.status(context.getSource().getLevel())), false);
             return 1;
@@ -1048,6 +1072,10 @@ public class Radio {
             root.then(command);
         }
         event.getDispatcher().register(root);
+    }
+
+    private static Component distanceScaleMessage() {
+        return Component.literal("Radio+ distance scale: " + Config.getBlocksPerKilometer() + " blocks per km.");
     }
 
     @SubscribeEvent
@@ -1678,10 +1706,54 @@ public class Radio {
     ) {
     }
 
+    public static void transmitterPowerChanged(Level level, BlockPos pos) {
+        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel
+                && net.neoforged.fml.ModList.get().isLoaded("squaremap")) {
+            SquaremapHooks.powerChanged(serverLevel, pos);
+        }
+    }
+
     // Loaded only after NeoForge confirms Squaremap is present. The main mod class has
     // no direct linkage to Squaremap's API when running without the integration.
     private static final class SquaremapHooks {
         private static boolean unavailable;
+
+        private static void powerChanged(net.minecraft.server.level.ServerLevel level, BlockPos pos) {
+            if (unavailable) return;
+            try {
+                com.radiomod.server.SquaremapIntegration.powerChanged(level, pos);
+            } catch (LinkageError error) {
+                unavailable = true;
+                LOGGER.warn("Squaremap coverage unavailable: {}", error.toString());
+            }
+        }
+
+        private static boolean scheduleFull(java.util.function.Consumer<Component> reply) {
+            if (!unavailable && net.neoforged.fml.ModList.get().isLoaded("squaremap")) {
+                try {
+                    return com.radiomod.server.SquaremapIntegration.scheduleFullCoverage(reply);
+                } catch (LinkageError error) {
+                    unavailable = true;
+                    LOGGER.warn("Squaremap coverage unavailable: {}", error.toString());
+                }
+            }
+            reply.accept(Component.literal("Squaremap coverage requires a compatible Squaremap installation."));
+            return false;
+        }
+
+        private static boolean request(net.minecraft.server.level.ServerLevel level, BlockPos pos,
+                                       java.util.function.Consumer<Component> reply) {
+            if (!unavailable && net.neoforged.fml.ModList.get().isLoaded("squaremap")) {
+                try {
+                    return com.radiomod.server.SquaremapIntegration.requestCoverage(level, pos, reply);
+                } catch (LinkageError error) {
+                    unavailable = true;
+                    LOGGER.warn("Squaremap coverage unavailable: {}", error.toString());
+                }
+            }
+            reply.accept(Component.literal("Squaremap coverage requires a compatible Squaremap installation."));
+            return false;
+        }
 
         private static void tick(net.minecraft.server.MinecraftServer server) {
             if (unavailable) return;

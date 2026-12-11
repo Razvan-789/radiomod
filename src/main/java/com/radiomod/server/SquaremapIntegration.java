@@ -3,12 +3,17 @@ package com.radiomod.server;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.radiomod.Config;
 import com.radiomod.Radio;
+import com.radiomod.server.CoverageOutline.Rectangle;
 import com.radiomod.blockentity.DabServerBlockEntity;
 import com.radiomod.blockentity.DabTransmitterBlockEntity;
 import com.radiomod.blockentity.DrmTransmitterBlockEntity;
 import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.signal.RegistryCountries;
+import com.radiomod.signal.DabErrorCorrection;
+import com.radiomod.signal.DrmSignal;
+import com.radiomod.signal.MovingRadioPositions;
 import com.radiomod.signal.PtyNames;
 import com.radiomod.signal.SignalMath;
 import com.radiomod.signal.SignalNetwork;
@@ -21,13 +26,22 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import javax.imageio.ImageIO;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import xyz.jpenilla.squaremap.api.marker.MultiPolygon;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -49,7 +63,7 @@ public final class SquaremapIntegration {
     private static final Key SITES = Key.of("radio_sites");
     private static final int[] FM_THRESHOLDS = {5, 25, 50, 75};
     // Increase this when the contour sampling formula or stored geometry changes.
-    private static final int COVERAGE_CACHE_VERSION = 2;
+    private static final int COVERAGE_CACHE_VERSION = 3;
     private static final Color[] FM_COLORS = {new Color(30, 160, 226), new Color(51, 205, 108),
             new Color(255, 204, 44), new Color(244, 83, 62)};
     private static final String[] ICONS = {"tx-lo.png", "tx-lo-sel.png", "tx-med.png",
@@ -58,6 +72,35 @@ public final class SquaremapIntegration {
     private static final Map<String, Layers> LAYERS = new HashMap<>();
     private static final Map<String, Long> PUBLISHED_REVISIONS = new HashMap<>();
     private static final Map<String, CachedCoverage> COVERAGE_CACHE = new HashMap<>();
+    private static final int GRID_RADIUS = 8192;
+    private static final int GRID_STEP = 128;
+    private static final int GRID_SIZE = GRID_RADIUS * 2 / GRID_STEP + 1;
+    private static final int POWER_UPDATE_DELAY = 40;
+    private static final int LIVE_ROWS_PER_BATCH = 2;
+    private static final int IDLE_ROWS_PER_BATCH = 16;
+    private static final Map<CoverageTarget, Long> POWER_UPDATES = new LinkedHashMap<>();
+    private static final ArrayDeque<CoverageTarget> MANUAL_UPDATES = new ArrayDeque<>();
+    private static final ArrayDeque<CoverageTarget> FULL_UPDATES = new ArrayDeque<>();
+    private static CompletableFuture<?> coverageJob;
+    private static Generation liveGeneration;
+    private static Generation fullGeneration;
+    private static boolean fullScheduled;
+    private static boolean fullPaused;
+    private static volatile boolean playersOnline;
+    private static int fullTotal;
+    private static int fullCompleted;
+    private static int fullSkipped;
+    private static java.util.concurrent.ExecutorService coverageWorker;
+
+    private static java.util.concurrent.ExecutorService coverageWorker() {
+        if (coverageWorker == null) coverageWorker = java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "radio-squaremap-coverage");
+            thread.setDaemon(true);
+            thread.setPriority(Thread.MIN_PRIORITY);
+            return thread;
+        });
+        return coverageWorker;
+    }
     private static Path coverageCachePath;
     private static long pendingSinceTick;
     private static long retryAfterTick;
@@ -67,6 +110,7 @@ public final class SquaremapIntegration {
 
     public static void tick(MinecraftServer server) {
         if (!ModList.get().isLoaded("squaremap")) return;
+        tickCoverage(server);
         boolean changed = PUBLISHED_REVISIONS.isEmpty();
         for (ServerLevel level : server.getAllLevels()) {
             String dimension = level.dimension().location().toString();
@@ -99,6 +143,17 @@ public final class SquaremapIntegration {
     }
 
     public static void stop() {
+        coverageJob = null;
+        POWER_UPDATES.clear();
+        MANUAL_UPDATES.clear();
+        FULL_UPDATES.clear();
+        liveGeneration = fullGeneration = null;
+        fullScheduled = fullPaused = false;
+        fullTotal = fullCompleted = fullSkipped = 0;
+        if (coverageWorker != null) {
+            coverageWorker.shutdownNow();
+            coverageWorker = null;
+        }
         LAYERS.clear();
         PUBLISHED_REVISIONS.clear();
         COVERAGE_CACHE.clear();
@@ -111,8 +166,6 @@ public final class SquaremapIntegration {
     private static void publish(MinecraftServer server, Squaremap map) throws IOException {
         Path cachePath = server.getWorldPath(LevelResource.ROOT).resolve("radio_squaremap_coverage.json");
         loadCoverageCache(cachePath);
-        // Keep entries for chunks that have not loaded yet; they can still be reused later in this startup.
-        Map<String, CachedCoverage> currentCoverage = new HashMap<>(COVERAGE_CACHE);
         Path web = map.webDir().toAbsolutePath().normalize();
         Path assets = web.resolve("radio-map");
         Files.createDirectories(assets);
@@ -133,6 +186,7 @@ public final class SquaremapIntegration {
             JsonObject jsonWorld = new JsonObject();
             jsonWorld.addProperty("dimension", dimension);
             JsonArray jsonSites = new JsonArray();
+            for (Tx tx : transmitters) addCoverage(world, layers, dimension, tx);
             for (Site site : sites) {
                 registerIcon(map, site);
                 Marker icon = Marker.icon(Point.of(site.center.getX() + .5, site.center.getZ() + .5),
@@ -140,9 +194,8 @@ public final class SquaremapIntegration {
                         .markerOptions(MarkerOptions.builder().hoverTooltip(
                                 escapeHtml(site.name) + " · " + site.programmes.size() + " radio service(s)").build());
                 layers.sites.addMarker(Key.of("radio_site_" + site.id), icon);
-                jsonSites.add(siteJson(site));
+                jsonSites.add(siteJson(dimension, site));
             }
-            for (Tx tx : transmitters) addCoverage(world, layers, dimension, tx, currentCoverage);
             jsonWorld.add("sites", jsonSites);
             worlds.add(jsonWorld);
         }
@@ -157,12 +210,6 @@ public final class SquaremapIntegration {
                 Files.move(tmp, assets.resolve("data.json"), StandardCopyOption.REPLACE_EXISTING);
             }
         } finally { Files.deleteIfExists(tmp); }
-        if (!currentCoverage.equals(COVERAGE_CACHE)) {
-            try { saveCoverageCache(cachePath, currentCoverage); }
-            catch (IOException ex) { Radio.LOGGER.warn("Could not save Squaremap coverage cache: {}", ex.toString()); }
-            COVERAGE_CACHE.clear();
-            COVERAGE_CACHE.putAll(currentCoverage);
-        }
     }
 
     private static Layers ensureLayers(MapWorld world, String dimension) {
@@ -176,6 +223,7 @@ public final class SquaremapIntegration {
     private static List<Tx> scan(ServerLevel level, RegistryCountries countries) {
         List<Tx> result = new ArrayList<>();
         for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
+            if (!level.hasChunkAt(pos)) continue;
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof TransmitterBlockEntity fm) {
                 String name = fm.getRdsLongPs().isBlank() ? fm.getRdsPs() : fm.getRdsLongPs();
@@ -205,7 +253,7 @@ public final class SquaremapIntegration {
             } else if (be instanceof DrmTransmitterBlockEntity drm) {
                 result.add(new Tx(pos, "DRM", drm.getFrequencyKhz(), drm.getPowerW(), drm.hasAntennaConnected(),
                         false, 0, List.of(new Programme(drm.getServiceLabel(), "", "Unknown",
-                        drm.getFrequencyKhz(), drm.getPowerW(), "DRM", "")), be));
+                        drm.getFrequencyKhz(), drm.getPowerW(), "DRM", coverageLabel(pos, drm.getFrequencyKhz()))), be));
             }
         }
         result.sort(Comparator.comparing(Tx::pos));
@@ -260,72 +308,243 @@ public final class SquaremapIntegration {
         }
     }
 
-    private static void addCoverage(MapWorld world, Layers layers, String dimension, Tx tx,
-                                    Map<String, CachedCoverage> currentCoverage) {
-        if (!(tx.entity instanceof TransmitterBlockEntity || tx.entity instanceof DabTransmitterBlockEntity)) return;
-        String cacheKey = dimension + "|" + tx.pos.asLong();
-        String fingerprint = coverageFingerprint(tx);
-        CachedCoverage cached = COVERAGE_CACHE.get(cacheKey);
-        if (cached == null || !cached.fingerprint.equals(fingerprint)) {
-            List<List<Point>> contours = new ArrayList<>();
-            if (tx.entity instanceof TransmitterBlockEntity) {
-                for (int threshold : FM_THRESHOLDS) contours.add(contour(tx, threshold));
-            } else if (tx.entity instanceof DabTransmitterBlockEntity dab) {
-                contours.add(contour(tx, dab.getErrorCorrection().getMinimumSignalDbuv()));
-            }
-            cached = new CachedCoverage(fingerprint, List.copyOf(contours));
+    public static void powerChanged(ServerLevel level, BlockPos pos) {
+        POWER_UPDATES.put(new CoverageTarget(level.dimension(), pos.immutable()),
+                (long) level.getServer().getTickCount() + POWER_UPDATE_DELAY);
+    }
+
+    public static boolean scheduleFullCoverage(Consumer<Component> reply) {
+        if (fullScheduled || fullTotal != 0) {
+            reply.accept(Component.literal("A full Squaremap coverage pass is already scheduled or running."));
+            return false;
         }
-        currentCoverage.put(cacheKey, cached);
+        fullScheduled = true;
+        Radio.LOGGER.info("Squaremap full coverage scheduled for when the server is empty.");
+        reply.accept(Component.literal("Full Squaremap coverage scheduled. Progress will appear in the server log."));
+        return true;
+    }
+
+    public static boolean requestCoverage(ServerLevel level, BlockPos origin, Consumer<Component> reply) {
+        List<BlockPos> targets = TransmitterSites.members(level, origin);
+        if (targets.isEmpty()) {
+            reply.accept(Component.literal("Select a loaded FM, DAB or DRM transmitter."));
+            return false;
+        }
+        int queued = 0;
+        for (BlockPos pos : targets) {
+            CoverageTarget target = new CoverageTarget(level.dimension(), pos);
+            if (MANUAL_UPDATES.contains(target)) continue;
+            MANUAL_UPDATES.add(target);
+            POWER_UPDATES.remove(target);
+            queued++;
+        }
+        reply.accept(Component.literal("Queued Squaremap coverage for " + queued + " transmitter(s)."));
+        return queued > 0;
+    }
+
+    private static void tickCoverage(MinecraftServer server) {
+        boolean idle = server.getPlayerCount() == 0;
+        playersOnline = !idle;
+        if (fullTotal > 0 && fullPaused == idle) {
+            fullPaused = !idle;
+            Radio.LOGGER.info("Squaremap full coverage {} at {}/{} transmitters.",
+                    idle ? "resumed" : "paused", fullCompleted, fullTotal);
+        }
+        if (coverageJob != null || (!fullScheduled && fullTotal == 0 && liveGeneration == null
+                && MANUAL_UPDATES.isEmpty() && POWER_UPDATES.isEmpty())) return;
+
+        Squaremap map;
+        try {
+            map = SquaremapProvider.get();
+        } catch (IllegalStateException unavailable) {
+            return;
+        }
+
+        if (idle && fullScheduled) {
+            fullScheduled = false;
+            for (ServerLevel level : server.getAllLevels()) {
+                if (map.getWorldIfEnabled(WorldIdentifier.parse(level.dimension().location().toString())).isEmpty()) continue;
+                SignalNetwork.getTransmitters(level).stream().sorted()
+                        .map(pos -> new CoverageTarget(level.dimension(), pos)).forEach(FULL_UPDATES::add);
+            }
+            fullTotal = FULL_UPDATES.size();
+            Radio.LOGGER.info("Squaremap full coverage started for {} transmitters.", fullTotal);
+            if (fullTotal == 0) Radio.LOGGER.info("Squaremap full coverage finished. No transmitters to map.");
+        }
+
+        if (idle && fullTotal > 0) {
+            if (fullGeneration == null) {
+                CoverageTarget target = FULL_UPDATES.poll();
+                if (target != null) {
+                    fullGeneration = prepare(server, map, target, true);
+                    if (fullGeneration == null) finishFullTarget(false);
+                    else {
+                        POWER_UPDATES.remove(target);
+                        MANUAL_UPDATES.remove(target);
+                        if (liveGeneration != null && liveGeneration.target.equals(target)) liveGeneration = null;
+                    }
+                }
+            }
+            if (fullGeneration != null) submitBatch(server, fullGeneration, IDLE_ROWS_PER_BATCH);
+            return;
+        }
+
+        long tick = server.getTickCount();
+        if (liveGeneration != null && POWER_UPDATES.containsKey(liveGeneration.target)) liveGeneration = null;
+        if (liveGeneration == null) {
+            CoverageTarget target = MANUAL_UPDATES.poll();
+            if (target == null) {
+                for (Iterator<Map.Entry<CoverageTarget, Long>> it = POWER_UPDATES.entrySet().iterator(); it.hasNext();) {
+                    var entry = it.next();
+                    if (entry.getValue() > tick) continue;
+                    target = entry.getKey();
+                    it.remove();
+                    break;
+                }
+            }
+            if (target != null) liveGeneration = prepare(server, map, target, false);
+        }
+        if (liveGeneration != null && (tick & 1) == 0) submitBatch(server, liveGeneration, LIVE_ROWS_PER_BATCH);
+    }
+
+    private static Generation prepare(MinecraftServer server, Squaremap map, CoverageTarget target, boolean full) {
+        ServerLevel level = server.getLevel(target.dimension);
+        if (level == null || !level.hasChunkAt(target.pos)
+                || map.getWorldIfEnabled(WorldIdentifier.parse(target.dimension.location().toString())).isEmpty()) return null;
+        var source = coverageSource(level, level.getBlockEntity(target.pos));
+        if (source == null) return null;
+        var terrain = TerrainSurvey.coverageTerrain(level);
+        if (terrain == null) {
+            if (!full && Config.TERRAIN_SURVEY.get() && !level.dimensionType().hasCeiling())
+                POWER_UPDATES.put(target, (long) server.getTickCount() + 200);
+            return null;
+        }
+        return new Generation(target, source, terrain, new CoverageScale(Config.getKilometersPerBlock(),
+                Config.getNoiseFloorMinDbuv(), Config.getNoiseFloorMaxDbuv()), full);
+    }
+
+    private static void submitBatch(MinecraftServer server, Generation generation, int rows) {
+        Path cache = server.getWorldPath(LevelResource.ROOT).resolve("radio_squaremap_coverage.json");
+        loadCoverageCache(cache);
+        var job = CompletableFuture.supplyAsync(() -> {
+            generation.sample(rows);
+            if (generation.row < GRID_SIZE) return null;
+            return new CachedCoverage(generation.source.kind, generation.bands);
+        }, coverageWorker());
+        coverageJob = job;
+        job.whenComplete((result, failure) -> server.execute(() -> {
+            if (coverageJob != job) return;
+            coverageJob = null;
+            if (failure == null && result == null) return;
+            ServerLevel level = server.getLevel(generation.target.dimension);
+            BlockEntity transmitter = level == null || !level.hasChunkAt(generation.target.pos)
+                    ? null : level.getBlockEntity(generation.target.pos);
+            int power = powerOf(transmitter, generation.source.kind);
+            boolean stale = power != generation.source.power || POWER_UPDATES.containsKey(generation.target);
+            if (failure != null) Radio.LOGGER.warn("Could not generate Squaremap coverage for {}", generation.target.pos, failure);
+            if (result != null && !stale) {
+                COVERAGE_CACHE.put(coverageKey(generation.target.dimension.location().toString(), generation.target.pos), result);
+                Map<String, CachedCoverage> snapshot = Map.copyOf(COVERAGE_CACHE);
+                coverageWorker().execute(() -> {
+                    try {
+                        saveCoverageCache(cache, snapshot);
+                    } catch (IOException ex) {
+                        Radio.LOGGER.warn("Could not save Squaremap coverage cache", ex);
+                    }
+                });
+                PUBLISHED_REVISIONS.clear();
+                retryAfterTick = 0;
+            }
+            if (generation.full) {
+                fullGeneration = null;
+                if (stale && power >= 0) FULL_UPDATES.add(generation.target);
+                else finishFullTarget(!stale && failure == null);
+            } else {
+                liveGeneration = null;
+            }
+        }));
+    }
+
+    private static int powerOf(BlockEntity entity, String kind) {
+        return switch (entity) {
+            case TransmitterBlockEntity fm when kind.equals("FM") -> fm.getPowerW();
+            case DabTransmitterBlockEntity dab when kind.equals("DAB") -> dab.getPowerW();
+            case DrmTransmitterBlockEntity drm when kind.equals("DRM") -> drm.getPowerW();
+            case null, default -> -1;
+        };
+    }
+
+    private static void finishFullTarget(boolean success) {
+        if (!success) fullSkipped++;
+        fullCompleted++;
+        Radio.LOGGER.info("Squaremap full coverage progress: {}/{} transmitters processed ({} skipped).",
+                fullCompleted, fullTotal, fullSkipped);
+        if (fullCompleted == fullTotal) {
+            Radio.LOGGER.info("Squaremap full coverage finished: {} updated, {} skipped.",
+                    fullTotal - fullSkipped, fullSkipped);
+            fullTotal = fullCompleted = fullSkipped = 0;
+            fullPaused = false;
+        }
+    }
+
+    private static String coverageKey(String dimension, BlockPos pos) {
+        return dimension + "|" + pos.asLong();
+    }
+
+    private static void addCoverage(MapWorld world, Layers layers, String dimension, Tx tx) {
+        CachedCoverage cached = COVERAGE_CACHE.get(coverageKey(dimension, tx.pos));
+        if (cached == null || !cached.kind.equals(tx.kind)) return;
         Key key = Key.of("radio_cov_" + Long.toUnsignedString(tx.pos.asLong(), 16));
         SimpleLayerProvider coverage = SimpleLayerProvider.builder(coverageLabel(tx.pos, tx.frequencyKhz))
                 .defaultHidden(true).layerPriority(30).zIndex(10).build();
-        if (tx.entity instanceof TransmitterBlockEntity) {
-            for (int i = 0; i < FM_THRESHOLDS.length; i++) {
-                List<Point> points = cached.contours.get(i);
-                if (points.isEmpty()) continue;
-                Color color = FM_COLORS[i];
-                coverage.addMarker(Key.of("radio_fm_" + tx.pos.asLong() + "_" + i),
-                        Marker.polygon(points).markerOptions(MarkerOptions.builder().stroke(false)
-                                .fill(true).fillColor(color).fillOpacity(.32)
-                                .clickTooltip("FM " + formatFrequency(tx.frequencyKhz) + " MHz · ≥" + FM_THRESHOLDS[i] + " dBµV").build()));
-            }
-        } else if (tx.entity instanceof DabTransmitterBlockEntity dab) {
-            List<Point> points = cached.contours.get(0);
-            if (!points.isEmpty()) coverage.addMarker(Key.of("radio_dab_" + tx.pos.asLong()),
-                    Marker.polygon(points).markerOptions(MarkerOptions.builder().stroke(false)
-                            .fill(true).fillColor(new Color(96, 72, 225)).fillOpacity(.42)
-                            .clickTooltip("DAB " + formatFrequency(tx.frequencyKhz) + " MHz · "
-                                    + dab.getErrorCorrection().getLabel()).build()));
+        for (int i = 0; i < cached.bands.size(); i++) {
+            var parts = cached.outlines.get(i);
+            if (parts.isEmpty()) continue;
+            boolean fm = tx.kind.equals("FM");
+            Color color = fm ? FM_COLORS[i] : tx.kind.equals("DAB") ? new Color(96, 72, 225) : new Color(23, 167, 162);
+            String tooltip = tx.kind + " " + formatFrequency(tx.frequencyKhz) + " MHz"
+                    + (fm ? " · ≥" + FM_THRESHOLDS[i] + " dBµV" : "");
+            coverage.addMarker(Key.of("radio_area_" + i), Marker.multiPolygon(parts)
+                    .markerOptions(MarkerOptions.builder().stroke(false).fill(true).fillColor(color)
+                            .fillOpacity(fm ? .38 : .42).clickTooltip(tooltip).build()));
         }
         if (!coverage.registeredMarkers().isEmpty()) {
             world.layerRegistry().register(key, coverage);
             layers.coverage.add(key);
+            layers.coverageLabels.add(coverageLabel(tx.pos, tx.frequencyKhz));
         }
     }
 
-    private static String coverageFingerprint(Tx tx) {
-        StringBuilder value = new StringBuilder().append(COVERAGE_CACHE_VERSION).append('|')
-                .append(tx.kind).append('|').append(tx.pos.asLong()).append('|')
-                .append(tx.frequencyKhz).append('|').append(tx.power).append('|')
-                .append(tx.antenna).append('|').append(tx.directional).append('|').append(tx.azimuth);
-        BlockPos antennaPos;
-        if (tx.entity instanceof TransmitterBlockEntity fm) antennaPos = fm.getAntennaPos();
-        else if (tx.entity instanceof DabTransmitterBlockEntity dab) {
-            antennaPos = dab.getAntennaPos();
-            value.append('|').append(dab.getErrorCorrection().name());
-        } else antennaPos = null;
-        value.append('|').append(antennaPos == null ? "none" : antennaPos.asLong());
-        // A directional antenna's sector gains can change without changing the transmitter's own fields.
-        Vec3 source = Vec3.atCenterOf(tx.pos);
-        for (int sector = 0; sector < 36; sector++) {
-            double angle = 2 * Math.PI * sector / 36;
-            Vec3 receiver = new Vec3(source.x + Math.cos(angle) * 8_192, 100,
-                    source.z + Math.sin(angle) * 8_192);
-            double gain = tx.entity instanceof TransmitterBlockEntity fm ? fm.antennaGainToward(receiver)
-                    : ((DabTransmitterBlockEntity) tx.entity).antennaGainToward(receiver);
-            value.append('|').append(Double.doubleToLongBits(gain));
+    private static CoverageSource coverageSource(ServerLevel level, BlockEntity entity) {
+        if (entity instanceof TransmitterBlockEntity fm) {
+            return source(level, fm, fm.getAntennaPos(), "FM", fm.getFrequencyKhz(), fm.getPowerW(),
+                    fm.hasAntennaConnected(), fm.isDirectionalEnabled(), fm.getDirectionDegrees(),
+                    null, 0, fm::antennaGainToward);
         }
-        return value.toString();
+        if (entity instanceof DabTransmitterBlockEntity dab) {
+            return source(level, dab, dab.getAntennaPos(), "DAB", dab.getFrequencyKhz(), dab.getPowerW(),
+                    dab.hasAntennaConnected(), dab.isDirectionalEnabled(), dab.getDirectionDegrees(),
+                    dab.getErrorCorrection(), 0, dab::antennaGainToward);
+        }
+        if (entity instanceof DrmTransmitterBlockEntity drm) {
+            return source(level, drm, drm.getAntennaPos(), "DRM", drm.getFrequencyKhz(), drm.getPowerW(),
+                    drm.hasAntennaConnected(), false, 0, null, drm.getMinimumSnrDb(), drm::antennaGainToward);
+        }
+        return null;
+    }
+
+    private static CoverageSource source(ServerLevel level, BlockEntity entity, BlockPos antenna, String kind,
+                                         int frequency, int power, boolean linked, boolean directional, int azimuth,
+                                         DabErrorCorrection protection, double minimumSnr,
+                                         java.util.function.ToDoubleFunction<Vec3> gainAt) {
+        Vec3 position = MovingRadioPositions.world(level, linked ? antenna : entity.getBlockPos());
+        double[] gain = new double[360];
+        for (int i = 0; i < gain.length; i++) {
+            double angle = i * Math.PI / 180;
+            gain[i] = gainAt.applyAsDouble(position.add(Math.cos(angle) * 1024, 0, Math.sin(angle) * 1024));
+        }
+        return new CoverageSource(entity.getBlockPos(), position, kind, frequency, power, linked, directional,
+                azimuth, protection, minimumSnr, DrmSignal.isNight(level), gain);
     }
 
     private static void loadCoverageCache(Path path) {
@@ -338,25 +557,22 @@ public final class SquaremapIntegration {
             if (root.get("version").getAsInt() != COVERAGE_CACHE_VERSION) return;
             for (Map.Entry<String, com.google.gson.JsonElement> entry : root.getAsJsonObject("entries").entrySet()) {
                 JsonObject data = entry.getValue().getAsJsonObject();
-                List<List<Point>> contours = new ArrayList<>();
-                for (com.google.gson.JsonElement shape : data.getAsJsonArray("contours")) {
-                    List<Point> points = new ArrayList<>();
-                    for (com.google.gson.JsonElement coordinate : shape.getAsJsonArray()) {
-                        JsonArray pair = coordinate.getAsJsonArray();
-                        if (pair.size() != 2) throw new IllegalArgumentException("Invalid coverage point");
-                        double x = pair.get(0).getAsDouble(), z = pair.get(1).getAsDouble();
-                        if (!Double.isFinite(x) || !Double.isFinite(z))
-                            throw new IllegalArgumentException("Non-finite coverage point");
-                        points.add(Point.of(x, z));
+                String kind = data.get("kind").getAsString();
+                if (!List.of("FM", "DAB", "DRM").contains(kind)) throw new IllegalArgumentException("Invalid coverage type");
+                List<List<Rectangle>> bands = new ArrayList<>();
+                for (var values : data.getAsJsonArray("bands")) {
+                    List<Rectangle> rectangles = new ArrayList<>();
+                    for (var bounds : values.getAsJsonArray()) {
+                        JsonArray rect = bounds.getAsJsonArray();
+                        if (rect.size() != 4) throw new IllegalArgumentException("Invalid coverage rectangle");
+                        rectangles.add(new Rectangle(rect.get(0).getAsInt(), rect.get(1).getAsInt(),
+                                rect.get(2).getAsInt(), rect.get(3).getAsInt()));
                     }
-                    if (!points.isEmpty() && points.size() != 36)
-                        throw new IllegalArgumentException("Incomplete coverage contour");
-                    contours.add(List.copyOf(points));
+                    bands.add(List.copyOf(rectangles));
                 }
-                if (contours.size() != 1 && contours.size() != FM_THRESHOLDS.length)
-                    throw new IllegalArgumentException("Invalid coverage contour count");
-                COVERAGE_CACHE.put(entry.getKey(), new CachedCoverage(data.get("fingerprint").getAsString(),
-                        List.copyOf(contours)));
+                if (bands.size() != (kind.equals("FM") ? FM_THRESHOLDS.length : 1))
+                    throw new IllegalArgumentException("Invalid coverage band count");
+                COVERAGE_CACHE.put(entry.getKey(), new CachedCoverage(kind, List.copyOf(bands)));
             }
         } catch (IOException | RuntimeException invalid) {
             COVERAGE_CACHE.clear();
@@ -371,18 +587,19 @@ public final class SquaremapIntegration {
         coverage.keySet().stream().sorted().forEach(key -> {
             CachedCoverage cached = coverage.get(key);
             JsonObject data = new JsonObject();
-            data.addProperty("fingerprint", cached.fingerprint);
-            JsonArray contours = new JsonArray();
-            for (List<Point> shape : cached.contours) {
-                JsonArray points = new JsonArray();
-                for (Point point : shape) {
-                    JsonArray pair = new JsonArray();
-                    pair.add(point.x()); pair.add(point.z());
-                    points.add(pair);
+            data.addProperty("kind", cached.kind);
+            JsonArray bands = new JsonArray();
+            for (List<Rectangle> rectangles : cached.bands) {
+                JsonArray band = new JsonArray();
+                for (Rectangle rectangle : rectangles) {
+                    JsonArray bounds = new JsonArray();
+                    bounds.add(rectangle.x1()); bounds.add(rectangle.z1());
+                    bounds.add(rectangle.x2()); bounds.add(rectangle.z2());
+                    band.add(bounds);
                 }
-                contours.add(points);
+                bands.add(band);
             }
-            data.add("contours", contours);
+            data.add("bands", bands);
             entries.add(key, data);
         });
         root.add("entries", entries);
@@ -396,35 +613,84 @@ public final class SquaremapIntegration {
         } finally { Files.deleteIfExists(tmp); }
     }
 
-    private static List<Point> contour(Tx tx, double threshold) {
-        List<Point> points = new ArrayList<>(36);
-        Vec3 source = Vec3.atCenterOf(tx.pos);
-        for (int sector = 0; sector < 36; sector++) {
-            double angle = 2 * Math.PI * sector / 36;
-            double dx = Math.cos(angle), dz = Math.sin(angle);
-            double low = 0, high = 256;
-            while (high < 8_192 && strength(tx, source, dx, dz, high) >= threshold) high *= 2;
-            if (strength(tx, source, dx, dz, low) < threshold) return List.of();
-            for (int step = 0; step < 9; step++) {
-                double middle = (low + high) / 2;
-                if (strength(tx, source, dx, dz, middle) >= threshold) low = middle;
-                else high = middle;
-            }
-            points.add(Point.of(source.x + dx * low, source.z + dz * low));
+    private static final class Generation {
+        final CoverageTarget target;
+        final CoverageSource source;
+        final TerrainSurvey.Dimension terrain;
+        final CoverageScale scale;
+        final boolean full;
+        final List<List<Rectangle>> bands = new ArrayList<>();
+        final int startX;
+        final int startZ;
+        int row;
+
+        Generation(CoverageTarget target, CoverageSource source, TerrainSurvey.Dimension terrain,
+                   CoverageScale scale, boolean full) {
+            this.target = target;
+            this.source = source;
+            this.terrain = terrain;
+            this.scale = scale;
+            this.full = full;
+            startX = (int) Math.floor(source.position.x) - GRID_RADIUS - GRID_STEP / 2;
+            startZ = (int) Math.floor(source.position.z) - GRID_RADIUS - GRID_STEP / 2;
+            int count = source.kind.equals("FM") ? FM_THRESHOLDS.length : 1;
+            for (int i = 0; i < count; i++) bands.add(new ArrayList<>());
         }
-        return points;
+
+        void sample(int rows) {
+            int end = Math.min(row + rows, GRID_SIZE);
+            for (; row < end; row++) {
+                if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("Coverage interrupted");
+                if (full && playersOnline) return;
+                int z = startZ + row * GRID_STEP;
+                int band = -1;
+                int from = startX;
+                for (int column = 0; column <= GRID_SIZE; column++) {
+                    int x = startX + column * GRID_STEP;
+                    int next = column == GRID_SIZE ? -1
+                            : coverageBand(source, terrain, scale, x + GRID_STEP / 2, z + GRID_STEP / 2);
+                    if (next == band) continue;
+                    if (band >= 0) bands.get(band).add(new Rectangle(from, z, x, z + GRID_STEP));
+                    band = next;
+                    from = x;
+                }
+            }
+        }
     }
 
-    private static double strength(Tx tx, Vec3 source, double dx, double dz, double radius) {
-        Vec3 receiver = new Vec3(source.x + dx * radius, 100, source.z + dz * radius);
-        double signal = tx.entity instanceof TransmitterBlockEntity
-                ? SignalMath.calculateSignalDbuv(tx.power, tx.frequencyKhz, tx.frequencyKhz,
-                        tx.antenna, tx.directional, tx.azimuth, source, receiver, 0, false)
-                : SignalMath.calculateDabSignalDbuv(tx.power, tx.frequencyKhz, tx.frequencyKhz,
-                        tx.antenna, tx.directional, tx.azimuth, source, receiver, 0, false);
-        if (tx.entity instanceof TransmitterBlockEntity fm) signal += fm.antennaGainToward(receiver);
-        else if (tx.entity instanceof DabTransmitterBlockEntity dab) signal += dab.antennaGainToward(receiver);
-        return signal;
+    private static int coverageBand(CoverageSource source, TerrainSurvey.Dimension terrain,
+                                    CoverageScale scale, int x, int z) {
+        short ground = terrain.height(Math.floorDiv(x, TerrainRegion.CELL_SIZE), Math.floorDiv(z, TerrainRegion.CELL_SIZE));
+        if (ground == TerrainRegion.UNKNOWN) return -1;
+        Vec3 tx = source.position;
+        Vec3 rx = new Vec3(x, ground, z);
+        boolean fm = source.kind.equals("FM");
+        boolean dab = source.kind.equals("DAB");
+        int frequency = source.frequency;
+        double angle = Math.toDegrees(Math.atan2(z - tx.z, x - tx.x));
+        double gain = source.gain[Math.floorMod((int) Math.round(angle), source.gain.length)];
+        double noise = SignalMath.calculateNoiseFloorDbuv(rx, scale.noiseMin, scale.noiseMax);
+        double signal;
+        if (!fm && !dab) {
+            var paths = DrmSignal.paths(tx, rx, frequency, source.power, source.linked, source.night,
+                    scale.kilometersPerBlock);
+            double direct = paths.ground() + gain;
+            double loss = TerrainSurvey.coverageLoss(terrain, tx, rx, frequency, (direct - noise) * .48);
+            signal = Math.max(direct - loss, paths.sky() + gain);
+            return signal >= 5 && (signal - noise) * .48 >= source.minimumSnr ? 0 : -1;
+        }
+        signal = (fm ? SignalMath.calculateSignalDbuv(source.power, frequency, frequency, source.linked,
+                source.directional, source.azimuth, tx, rx, 0, false)
+                : SignalMath.calculateDabSignalDbuv(source.power, frequency, frequency, source.linked,
+                source.directional, source.azimuth, tx, rx, 0, false)) + gain;
+        if (signal < (fm ? FM_THRESHOLDS[0] : source.protection.getMinimumSignalDbuv())) return -1;
+        double snr = fm ? SignalMath.calculateSnrDb(signal, noise) : SignalMath.calculateDabSnrDb(signal, noise);
+        signal -= TerrainSurvey.coverageLoss(terrain, tx, rx, frequency, snr);
+        if (dab) return source.protection.decodeState(signal, SignalMath.calculateDabSnrDb(signal, noise)) > 0 ? 0 : -1;
+        for (int band = FM_THRESHOLDS.length - 1; band >= 0; band--) {
+            if (signal >= FM_THRESHOLDS[band]) return band;
+        }
+        return -1;
     }
 
     private static void registerIcon(Squaremap map, Site site) throws IOException {
@@ -452,7 +718,7 @@ public final class SquaremapIntegration {
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 .replace("\"", "&quot;").replace("'", "&#39;");
     }
-    private static JsonObject siteJson(Site site) {
+    private static JsonObject siteJson(String dimension, Site site) {
         JsonObject json = new JsonObject();
         json.addProperty("id", site.id); json.addProperty("x", site.center.getX());
         json.addProperty("y", site.center.getY()); json.addProperty("z", site.center.getZ());
@@ -465,7 +731,7 @@ public final class SquaremapIntegration {
             item.addProperty("name", p.name); item.addProperty("code", p.code);
             item.addProperty("country", p.country); item.addProperty("frequency", p.frequencyKhz);
             item.addProperty("power", p.powerW); item.addProperty("type", p.type);
-            item.addProperty("coverage", p.coverage);
+            item.addProperty("coverage", LAYERS.get(dimension).coverageLabels.contains(p.coverage) ? p.coverage : "");
             item.addProperty("logo", p.logo); item.addProperty("mux", p.mux);
             item.addProperty("pty", p.pty); item.addProperty("coding", p.coding);
             item.addProperty("bitrate", p.bitrate); item.addProperty("protection", p.protection);
@@ -505,14 +771,26 @@ public final class SquaremapIntegration {
     private record Tx(BlockPos pos, String kind, int frequencyKhz, int power, boolean antenna,
                       boolean directional, int azimuth, List<Programme> programmes, BlockEntity entity) { }
     private record Site(String id, BlockPos center, int power, String name, List<Programme> programmes) { }
-    private record CachedCoverage(String fingerprint, List<List<Point>> contours) { }
+    private record CachedCoverage(String kind, List<List<Rectangle>> bands,
+                                  List<List<MultiPolygon.MultiPolygonPart>> outlines) {
+        CachedCoverage(String kind, List<List<Rectangle>> bands) {
+            this(kind, bands, bands.stream().map(CoverageOutline::merge).toList());
+        }
+    }
+    private record CoverageTarget(ResourceKey<Level> dimension, BlockPos pos) { }
+    private record CoverageScale(double kilometersPerBlock, double noiseMin, double noiseMax) { }
+    private record CoverageSource(BlockPos pos, Vec3 position, String kind, int frequency, int power,
+                                  boolean linked, boolean directional, int azimuth,
+                                  DabErrorCorrection protection, double minimumSnr, boolean night, double[] gain) { }
     private static final class Layers {
         final SimpleLayerProvider sites = SimpleLayerProvider.builder("Radio transmitters").layerPriority(20).zIndex(50).build();
         final List<Key> coverage = new ArrayList<>();
+        final java.util.Set<String> coverageLabels = new java.util.HashSet<>();
         void clear(MapWorld world) {
             sites.clearMarkers();
             for (Key key : coverage) if (world.layerRegistry().hasEntry(key)) world.layerRegistry().unregister(key);
             coverage.clear();
+            coverageLabels.clear();
         }
     }
 }

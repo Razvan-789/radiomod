@@ -36,38 +36,10 @@ public final class DrmSignal {
         BlockPos antennaPos = connected ? tx.getAntennaPos() : tx.getBlockPos();
         Vec3 source = Vec3.atCenterOf(antennaPos);
         Vec3 target = MovingRadioPositions.world(level, receiver);
-        double distance = Math.sqrt(Math.pow(source.x - target.x, 2) + Math.pow(source.z - target.z, 2)
-                + Math.pow(Math.min(64, Math.abs(source.y - target.y)), 2));
-        double distanceKm = distance * Config.getKilometersPerBlock();
-        double power = 10.0 * Math.log10(Math.max(1, tx.getPowerW()) / 50.0);
-        double antenna = connected ? 8.0 : -14.0;
-        double ground;
-        double sky = Double.NEGATIVE_INFINITY;
-        boolean night = isNight(level);
-        switch (band(tx.getFrequencyKhz())) {
-            case "LW" -> {
-                // Lower LW frequencies travel farther; night changes the groundwave only modestly.
-                double frequencyFactor = Math.sqrt(tx.getFrequencyKhz() / 220.0);
-                ground = 91 + power + antenna - distanceKm * LW_GROUND_LOSS_DB_PER_KM
-                        * frequencyFactor * (night ? 0.90 : 1.0);
-            }
-            case "MW" -> ground = 91 + power + antenna - distanceKm
-                    * (night ? MW_NIGHT_LOSS_DB_PER_KM : MW_DAY_LOSS_DB_PER_KM);
-            default -> {
-                ground = 91 + power + antenna - distanceKm * SW_GROUND_LOSS_DB_PER_KM;
-                // Skywave reappears beyond a skip zone. Higher SW frequencies skip farther;
-                // lower SW frequencies receive a larger nighttime benefit.
-                double highBand = Math.clamp((tx.getFrequencyKhz() - 3_000) / 27_000.0, 0.0, 1.0);
-                double skipStartKm = (night ? 180.0 : 250.0) + highBand * 120.0;
-                double skyPeakKm = skipStartKm + 240.0;
-                double frequencyBiasDb = (highBand - 0.35) * (night ? -7.0 : 7.0);
-                double skyPeak = 63 + power + antenna + (night ? 4.0 : 0.0) + frequencyBiasDb;
-                double skyLoss = night ? SW_NIGHT_SKY_LOSS_DB_PER_KM : SW_DAY_SKY_LOSS_DB_PER_KM;
-                double skyOnset = Math.clamp((distanceKm - skipStartKm) / 80.0, 0.0, 1.0);
-                sky = skyPeak - Math.abs(distanceKm - skyPeakKm) * skyLoss
-                        - (1.0 - skyOnset) * 80.0;
-            }
-        }
+        Paths paths = paths(source, target, tx.getFrequencyKhz(), tx.getPowerW(), connected, isNight(level),
+                Config.getKilometersPerBlock());
+        double ground = paths.ground();
+        double sky = paths.sky();
         double adjustment = tx.antennaGainToward(target) - delta * 5.0;
         int overhead = SignalMath.countOverheadBlocks(level, target);
         adjustment -= Math.min(24, overhead * (band(tx.getFrequencyKhz()).equals("SW") ? 1.4 :
@@ -83,6 +55,44 @@ public final class DrmSignal {
         }
         return Math.max(ground, sky) + adjustment;
     }
+
+    public static Paths paths(Vec3 source, Vec3 target, int frequencyKhz, int powerW, boolean connected,
+                              boolean night, double kilometersPerBlock) {
+        double distance = Math.sqrt(Math.pow(source.x - target.x, 2) + Math.pow(source.z - target.z, 2)
+                + Math.pow(Math.min(64, Math.abs(source.y - target.y)), 2));
+        double distanceKm = distance * kilometersPerBlock;
+        double power = 10.0 * Math.log10(Math.max(1, powerW) / 50.0);
+        double antenna = connected ? 8.0 : -14.0;
+        double ground;
+        double sky = Double.NEGATIVE_INFINITY;
+        switch (band(frequencyKhz)) {
+            case "LW" -> {
+                // Lower LW frequencies travel farther; night changes the groundwave only modestly.
+                double frequencyFactor = Math.sqrt(frequencyKhz / 220.0);
+                ground = 91 + power + antenna - distanceKm * LW_GROUND_LOSS_DB_PER_KM
+                        * frequencyFactor * (night ? 0.90 : 1.0);
+            }
+            case "MW" -> ground = 91 + power + antenna - distanceKm
+                    * (night ? MW_NIGHT_LOSS_DB_PER_KM : MW_DAY_LOSS_DB_PER_KM);
+            default -> {
+                ground = 91 + power + antenna - distanceKm * SW_GROUND_LOSS_DB_PER_KM;
+                // Skywave reappears beyond a skip zone. Higher SW frequencies skip farther;
+                // lower SW frequencies receive a larger nighttime benefit.
+                double highBand = Math.clamp((frequencyKhz - 3_000) / 27_000.0, 0.0, 1.0);
+                double skipStartKm = (night ? 180.0 : 250.0) + highBand * 120.0;
+                double skyPeakKm = skipStartKm + 240.0;
+                double frequencyBiasDb = (highBand - 0.35) * (night ? -7.0 : 7.0);
+                double skyPeak = 63 + power + antenna + (night ? 4.0 : 0.0) + frequencyBiasDb;
+                double skyLoss = night ? SW_NIGHT_SKY_LOSS_DB_PER_KM : SW_DAY_SKY_LOSS_DB_PER_KM;
+                double skyOnset = Math.clamp((distanceKm - skipStartKm) / 80.0, 0.0, 1.0);
+                sky = skyPeak - Math.abs(distanceKm - skyPeakKm) * skyLoss
+                        - (1.0 - skyOnset) * 80.0;
+            }
+        }
+        return new Paths(ground, sky);
+    }
+
+    public record Paths(double ground, double sky) { }
 
     public static double snr(Level level, DrmTransmitterBlockEntity tx, BlockPos receiver, int tunedKhz,
                              boolean underwater) {

@@ -4,11 +4,13 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 
 public class Config {
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
+    private static final double MIN_KILOMETERS_PER_BLOCK = 0.000001D;
+    private static final double MAX_KILOMETERS_PER_BLOCK = 10.0D;
 
     public static final ModConfigSpec.DoubleValue KILOMETERS_PER_BLOCK = BUILDER
             .comment("Distance scaling between world blocks and real distance in kilometers.",
                     "Default 0.001 means 1 block = 1 meter.")
-            .defineInRange("kilometersPerBlock", 0.001D, 0.000001D, 10.0D);
+            .defineInRange("kilometersPerBlock", 0.001D, MIN_KILOMETERS_PER_BLOCK, MAX_KILOMETERS_PER_BLOCK);
 
     public static final ModConfigSpec.DoubleValue NOISE_FLOOR_MIN_DBUV = BUILDER
             .comment("Minimum receiver noise floor in dBuV.")
@@ -46,6 +48,15 @@ public class Config {
 
     public static double getKilometersPerBlock() {
         return KILOMETERS_PER_BLOCK.get();
+    }
+
+    public static double getBlocksPerKilometer() {
+        return 1.0 / getKilometersPerBlock();
+    }
+
+    public static void setBlocksPerKilometer(double blocks) {
+        KILOMETERS_PER_BLOCK.set(Math.clamp(1.0 / blocks, MIN_KILOMETERS_PER_BLOCK, MAX_KILOMETERS_PER_BLOCK));
+        KILOMETERS_PER_BLOCK.save();
     }
 
     public static double getNoiseFloorMinDbuv() {

@@ -109,7 +109,13 @@ public class DrmTransmitterBlockEntity extends BlockEntity {
     }
     public double getMinimumSnrDb() { return new double[]{15, 12, 9, 6}[mode] + (bandwidthKhz == 20 ? 3 : bandwidthKhz == 5 ? -1 : 0); }
     public void setFrequencyKhz(int value) { frequencyKhz = DrmSignal.clampFrequency(value); setChanged(); }
-    public void setPowerW(int value) { powerW = SignalMath.clampPowerW(value); setChanged(); }
+    public void setPowerW(int value) {
+        int clamped = SignalMath.clampPowerW(value);
+        if (powerW == clamped) return;
+        powerW = clamped;
+        setChanged();
+        Radio.transmitterPowerChanged(level, worldPosition);
+    }
     public void cycleMode() { mode = (mode + 1) % 4; setChanged(); }
     public void cycleBandwidth() { bandwidthKhz = bandwidthKhz == 5 ? 10 : bandwidthKhz == 10 ? 20 : 5; setChanged(); }
     public void setText(String field, String value) {

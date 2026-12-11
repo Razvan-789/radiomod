@@ -6,19 +6,27 @@
 <title>Radio+ Terrain</title>
 <style>
 * { box-sizing: border-box }
-body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto;
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto;
   background: #10191d; color: #e6eee8; font: 14px system-ui, sans-serif }
 header, footer { padding: .75rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem }
 header { background: #19272a; border-bottom: 1px solid #395050 }
 h1 { margin: 0; font-size: 19px }
 label { display: flex; align-items: center; gap: .5rem }
-select, button { background: #25383a; border: 1px solid #587071; color: inherit; border-radius: 4px; padding: .4rem .6rem }
+select, button, input { background: #25383a; border: 1px solid #587071; color: inherit; border-radius: 4px; padding: .4rem .6rem }
 canvas { display: block; width: 100%; height: 100%; min-height: 0; touch-action: none; cursor: grab }
 canvas:active { cursor: grabbing }
 #status, footer { color: #b7c8c0 }
 #location { margin-left: auto }
 .player { color: #9ce8ff }
 .transmitter { color: #ffd58a }
+#inspector { padding: .65rem 1rem; background: #19272a; border-top: 1px solid #395050; max-height: 55dvh; overflow: auto }
+#inspector form, #inspector fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem }
+#inspector fieldset { border: 1px solid #395050; padding: .3rem .6rem .5rem; margin: 0 }
+#inspector input { width: 7em }
+#inspector p { margin: .55rem 0 }
+#profile { height: 145px; cursor: default; background: #10191d }
+#map.picking { cursor: crosshair }
+[hidden] { display: none !important }
 </style>
 </head>
 <body>
@@ -26,9 +34,28 @@ canvas:active { cursor: grabbing }
 <h1>Radio+ Terrain</h1>
 <label>Dimension <select id="dimension"></select></label>
 <button id="center">Center on markers</button>
+<button id="inspect" aria-controls="inspector" aria-expanded="false">Inspect LoS</button>
 <span id="status" role="status">Connecting…</span>
 </header>
 <canvas id="map" aria-label="Terrain contour map with transmitter and player positions"></canvas>
+<section id="inspector" aria-label="Line of sight inspector" hidden>
+<form id="pathForm">
+<fieldset><legend>Transmitter</legend>
+<label>X <input name="txX" type="number" step="any" required></label>
+<label>Y <input name="txY" type="number" step="any" value="100" required></label>
+<label>Z <input name="txZ" type="number" step="any" required></label>
+<button type="button" data-pick="tx">Pick on map</button></fieldset>
+<fieldset><legend>Receiver</legend>
+<label>X <input name="rxX" type="number" step="any" required></label>
+<label>Y <input name="rxY" type="number" step="any" value="100" required></label>
+<label>Z <input name="rxZ" type="number" step="any" required></label>
+<button type="button" data-pick="rx">Pick on map</button></fieldset>
+<label>MHz <input name="frequency" type="number" value="100" min=".001" max="10000" step=".001" required></label>
+<button>Trace path</button>
+</form>
+<p id="pathStatus" aria-live="polite">Enter coordinates or pick endpoints on the map.</p>
+<canvas id="profile" aria-label="Terrain and line-of-sight elevation profile" role="img" hidden></canvas>
+</section>
 <footer><span class="player">● Players</span><span class="transmitter">◆ Transmitters</span>
 <span>20-block contours · Drag to pan · Scroll to zoom</span><span id="location"></span></footer>
 <script>
@@ -37,6 +64,13 @@ const ctx = map.getContext('2d');
 const dimension = document.querySelector('#dimension');
 const status = document.querySelector('#status');
 const locationText = document.querySelector('#location');
+const inspector = document.querySelector('#inspector');
+const inspectButton = document.querySelector('#inspect');
+const pathForm = document.querySelector('#pathForm');
+const pathStatus = document.querySelector('#pathStatus');
+const profileCanvas = document.querySelector('#profile');
+const pathFields = ['txX', 'txY', 'txZ', 'rxX', 'rxY', 'rxZ', 'frequency'];
+let picking, profile, pathRequest;
 const regions = new Map();
 const regionSize = 512;
 const cacheLimit = 96;
@@ -137,6 +171,21 @@ function draw() {
       ctx.strokeRect(left, top, regionSize * scale, regionSize * scale);
     }
   }
+  if (profile && !inspector.hidden) {
+    ctx.beginPath();
+    ctx.strokeStyle = '#9ce8ff';
+    ctx.lineWidth = 2;
+    ctx.moveTo(screenX(profile.start.x), screenZ(profile.start.z));
+    ctx.lineTo(screenX(profile.end.x), screenZ(profile.end.z));
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    for (const [label, point] of [['TX', profile.start], ['RX', profile.end]]) {
+      const x = screenX(point.x), z = screenZ(point.z);
+      ctx.fillStyle = '#9ce8ff';
+      ctx.fillRect(x - 3, z - 3, 6, 6);
+      ctx.fillText(label, x + 6, z + 12);
+    }
+  }
   ctx.font = '12px system-ui';
   for (const marker of markers) {
     if (marker.dimension !== dimension.value) continue;
@@ -189,7 +238,126 @@ async function updateState() {
   }
 }
 
+function showProfile() {
+  if (!profile || inspector.hidden || profileCanvas.hidden) return;
+  const { width, height } = profileCanvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  profileCanvas.width = Math.round(width * ratio);
+  profileCanvas.height = Math.round(height * ratio);
+  const g = profileCanvas.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const heights = [profile.start.y, profile.end.y, ...profile.cells
+    .filter(cell => cell.height != null).map(cell => cell.height)];
+  const min = Math.min(...heights) - 5, max = Math.max(...heights) + 5;
+  const left = 42, right = width - 18, top = 12, bottom = height - 23;
+  const sx = distance => left + distance / profile.distance * (right - left);
+  const sy = y => bottom - (y - min) / (max - min) * (bottom - top);
+  g.font = '11px system-ui';
+  g.fillStyle = '#b7c8c0';
+  g.strokeStyle = '#ffffff19';
+  for (let i = 0; i <= 3; i++) {
+    const y = top + i * (bottom - top) / 3;
+    g.fillText('Y ' + Math.round(max - i * (max - min) / 3), 4, y + 4);
+    g.beginPath();
+    g.moveTo(left, y);
+    g.lineTo(right, y);
+    g.stroke();
+  }
+  for (const cell of profile.cells) {
+    const x = sx(cell.from);
+    const y = cell.height == null ? top : sy(cell.height);
+    g.fillStyle = cell.height == null ? '#465258' : cell.obstructed ? '#d27163' : '#528b72';
+    g.fillRect(x, y, sx(cell.to) - x + .15, bottom - y);
+  }
+  g.strokeStyle = '#9ce8ff';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(left, sy(profile.start.y));
+  g.lineTo(right, sy(profile.end.y));
+  g.stroke();
+  g.fillStyle = '#b7c8c0';
+  g.fillText('TX · 0 blocks', left, height - 6);
+  g.textAlign = 'right';
+  g.fillText('RX · ' + Math.round(profile.distance) + ' blocks', right, height - 6);
+}
+
+function clearProfile() {
+  pathRequest?.abort();
+  profile = null;
+  profileCanvas.hidden = true;
+  pathStatus.textContent = 'Enter coordinates or pick endpoints on the map.';
+  requestDraw();
+}
+
+pathForm.addEventListener('input', clearProfile);
+pathForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!dimension.value) return;
+  clearProfile();
+  const request = new AbortController();
+  pathRequest = request;
+  const values = pathFields.map(name => pathForm.elements[name].valueAsNumber);
+  values[6] = Math.round(values[6] * 1000);
+  pathStatus.textContent = 'Tracing cached terrain…';
+  try {
+    const response = await fetch('/path?' + encodeURIComponent(dimension.value) + '&' + values.join('&'),
+      { signal: request.signal });
+    if (response.status === 422) throw new Error('Path exceeds the terrain trace limit.');
+    if (!response.ok) throw new Error('Could not trace this path. Check the coordinates and frequency.');
+    const result = await response.json();
+    if (request.signal.aborted) return;
+    if (!result.distance) throw new Error('Choose endpoints in different horizontal terrain cells.');
+    profile = result;
+    const checked = profile.cells.filter(cell => cell.checked);
+    const missing = checked.filter(cell => cell.height == null).length;
+    const blocked = checked.filter(cell => cell.obstructed).length;
+    const summary = !checked.length ? 'Endpoints too close for a terrain check'
+      : missing ? missing + ' of ' + checked.length + ' checked cells unmapped'
+      : blocked ? 'Obstructed · ' + blocked + ' cells' : 'Clear line of sight';
+    const loss = missing && missing === checked.length ? 'Terrain loss unavailable'
+      : (missing ? 'Partial terrain estimate ' : 'Estimated terrain loss ') + profile.lossDb.toFixed(1) + ' dB';
+    pathStatus.textContent = summary + ' · ' + loss
+      + (profile.lossEnabled ? ' · Reception uses it above −20 dB baseline SNR'
+        : ' · Reception skips terrain loss in this dimension')
+      + ' · Cyan ray, red obstructions, gray gaps';
+    profileCanvas.hidden = false;
+    showProfile();
+    requestDraw();
+  } catch (error) {
+    if (!request.signal.aborted) pathStatus.textContent = error.message;
+  }
+});
+
+function pickOnMap(endpoint) {
+  picking = endpoint;
+  map.classList.toggle('picking', Boolean(endpoint));
+  if (endpoint) pathStatus.textContent = 'Click the map or a marker to set the '
+    + (endpoint === 'tx' ? 'transmitter.' : 'receiver.');
+}
+
+inspectButton.onclick = () => {
+  inspector.hidden = !inspector.hidden;
+  inspectButton.setAttribute('aria-expanded', !inspector.hidden);
+  if (inspector.hidden) pickOnMap(null);
+  showProfile();
+  requestDraw();
+};
+pathForm.querySelectorAll('[data-pick]').forEach(button => {
+  button.onclick = () => pickOnMap(button.dataset.pick);
+});
+new ResizeObserver(showProfile).observe(profileCanvas);
+
 map.addEventListener('pointerdown', event => {
+  if (picking) {
+    const marker = markers.find(marker => marker.dimension === dimension.value
+      && Math.hypot(screenX(marker.x) - event.offsetX, screenZ(marker.z) - event.offsetY) <= 8);
+    pathForm.elements[picking + 'X'].value = marker?.x ?? Math.floor(worldX(event.offsetX));
+    pathForm.elements[picking + 'Z'].value = marker?.z ?? Math.floor(worldZ(event.offsetY));
+    if (marker) pathForm.elements[picking + 'Y'].value = marker.y;
+    pickOnMap(null);
+    clearProfile();
+    return;
+  }
   map.setPointerCapture(event.pointerId);
   drag = [event.clientX, event.clientY, centerX, centerZ];
 });
@@ -212,7 +380,11 @@ map.addEventListener('wheel', event => {
   requestDraw();
 }, { passive: false });
 document.querySelector('#center').onclick = centerOnMarkers;
-dimension.onchange = centerOnMarkers;
+dimension.onchange = () => {
+  pickOnMap(null);
+  clearProfile();
+  centerOnMarkers();
+};
 new ResizeObserver(requestDraw).observe(map);
 updateState();
 setInterval(updateState, 2000);

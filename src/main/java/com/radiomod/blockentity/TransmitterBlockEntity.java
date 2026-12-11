@@ -117,8 +117,11 @@ public class TransmitterBlockEntity extends BlockEntity {
     }
 
     public void setPowerW(int powerW) {
-        this.powerW = SignalMath.clampPowerW(powerW);
+        int clamped = SignalMath.clampPowerW(powerW);
+        if (this.powerW == clamped) return;
+        this.powerW = clamped;
         setChangedAndSync();
+        Radio.transmitterPowerChanged(level, worldPosition);
     }
 
     public boolean isRdsEnabled() {

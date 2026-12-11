@@ -266,8 +266,10 @@ public final class SignalMath {
     }
 
     public static double calculateNoiseFloorDbuv(Vec3 receiverPosition) {
-        double minDbuv = Config.getNoiseFloorMinDbuv();
-        double maxDbuv = Config.getNoiseFloorMaxDbuv();
+        return calculateNoiseFloorDbuv(receiverPosition, Config.getNoiseFloorMinDbuv(), Config.getNoiseFloorMaxDbuv());
+    }
+
+    public static double calculateNoiseFloorDbuv(Vec3 receiverPosition, double minDbuv, double maxDbuv) {
         if (minDbuv == maxDbuv) {
             return minDbuv;
         }

@@ -13,6 +13,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.Vec3;
 
 final class TerrainPreview implements AutoCloseable {
     private static final Gson JSON = new Gson();
@@ -45,11 +46,41 @@ final class TerrainPreview implements AutoCloseable {
                             new State(survey.dimensions.keySet().stream().sorted().toList(),
                                     survey.markers(), survey.paused())).getBytes(StandardCharsets.UTF_8));
                     case "/tile" -> tile(exchange, survey);
+                    case "/path" -> path(exchange, survey);
                     default -> exchange.sendResponseHeaders(404, -1);
                 }
             }
         });
         http.start();
+    }
+
+    private static void path(HttpExchange exchange, TerrainSurvey survey) throws IOException {
+        try {
+            String query = exchange.getRequestURI().getRawQuery();
+            String[] parts = query == null ? new String[0] : query.split("&", -1);
+            if (parts.length != 8) throw new IllegalArgumentException();
+            var dimension = survey.dimensions.get(URLDecoder.decode(parts[0], StandardCharsets.UTF_8));
+            int frequencyKhz = Integer.parseInt(parts[7]);
+            if (dimension == null || frequencyKhz < 1 || frequencyKhz > 10_000_000)
+                throw new IllegalArgumentException();
+            var profile = TerrainSurvey.inspect(dimension, point(parts, 1), point(parts, 4), frequencyKhz);
+            if (profile == null) {
+                exchange.sendResponseHeaders(422, -1);
+                return;
+            }
+            send(exchange, "application/json; charset=utf-8", JSON.toJson(profile).getBytes(StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException failure) {
+            exchange.sendResponseHeaders(400, -1);
+        }
+    }
+
+    private static Vec3 point(String[] parts, int index) {
+        double x = Double.parseDouble(parts[index]);
+        double y = Double.parseDouble(parts[index + 1]);
+        double z = Double.parseDouble(parts[index + 2]);
+        if (!(Math.abs(x) <= 30_000_000 && Math.abs(y) <= 30_000_000 && Math.abs(z) <= 30_000_000))
+            throw new IllegalArgumentException();
+        return new Vec3(x, y, z);
     }
 
     static TerrainPreview open(TerrainSurvey survey, int port) {

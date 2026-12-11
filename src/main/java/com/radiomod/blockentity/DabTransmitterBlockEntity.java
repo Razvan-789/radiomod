@@ -126,8 +126,11 @@ public class DabTransmitterBlockEntity extends BlockEntity {
     }
 
     public void setPowerW(int powerW) {
-        this.powerW = SignalMath.clampPowerW(powerW);
+        int clamped = SignalMath.clampPowerW(powerW);
+        if (this.powerW == clamped) return;
+        this.powerW = clamped;
         setChanged();
+        Radio.transmitterPowerChanged(level, worldPosition);
     }
 
     public boolean isDirectionalEnabled() {

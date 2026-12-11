@@ -56,7 +56,7 @@ public final class TransmitterSites {
         return cleaned.substring(0, Math.min(MAX_NAME, cleaned.length()));
     }
 
-    private static List<BlockPos> members(Level level, BlockPos origin) {
+    public static List<BlockPos> members(Level level, BlockPos origin) {
         Set<BlockPos> remaining = new HashSet<>(SignalNetwork.getTransmitters(level));
         if (!remaining.remove(origin)) return List.of();
         List<BlockPos> found = new ArrayList<>();
