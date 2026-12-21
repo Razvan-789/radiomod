@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 
-final class DabArtworkAssets {
+public final class DabArtworkAssets {
     private static final int MAX_DOWNLOAD = 3 * 1024 * 1024;
     private static final int COVER_ART_ATTEMPTS = 4;
     private static final Object MUSICBRAINZ_REQUESTS = new Object();
@@ -39,12 +39,22 @@ final class DabArtworkAssets {
                 return thread;
             }, new ThreadPoolExecutor.AbortPolicy());
     private static final Map<String, Cached> CACHE = new LinkedHashMap<>(128, .75f, true);
+    private static final Map<List<String>, TrackLookup> ITUNES = new LinkedHashMap<>(128, .75f, true);
     private record Cached(long createdAt, CompletableFuture<Asset> result) {}
     record Asset(byte[] bytes, int[] thumbnail, int[] listThumbnail, int[] largeThumbnail) {}
-    private record Track(String artist, String title, String artwork) {}
+    record Track(String artist, String title, String artwork) {}
+    private record TrackLookup(long createdAt, CompletableFuture<Track> result) {}
     private record TrackCover(Track track, BufferedImage image) {}
 
     private DabArtworkAssets() {}
+
+    public static String playlistText(com.radiomod.server.AudioLibraryMedia.Artwork imported, String fallback) {
+        if (imported.artist().isBlank() || imported.title().isBlank()) return fallback;
+        var lookup = itunesTrack(imported.artist(), imported.title());
+        if (!lookup.isDone()) return "";
+        Track track = lookup.getNow(null);
+        return track == null ? fallback : track.artist() + " - " + track.title();
+    }
 
     static Asset logo(String url) {
         if (url.isBlank()) return null;
@@ -76,15 +86,25 @@ final class DabArtworkAssets {
     }
 
     static Asset slideshow(String key, String url, String dls, String label, String logoUrl, boolean hd,
-                           boolean coverArt, com.radiomod.server.AudioLibraryMedia.Artwork libraryArt) {
-        return cached("mot:" + key, () -> {
+                           boolean coverArt, com.radiomod.server.AudioLibraryMedia.Artwork libraryArt,
+                           boolean playlist) {
+        String[] fields = libraryArt != null && !libraryArt.artist().isBlank() && !libraryArt.title().isBlank()
+                ? new String[]{libraryArt.artist(), libraryArt.title()} : trackFields(dls);
+        var lookup = coverArt && fields != null
+                ? itunesTrack(fields[0], fields[1]) : null;
+        if (lookup != null && !lookup.isDone() && (playlist || libraryArt == null)) return null;
+        Track itunes = lookup == null ? null : lookup.getNow(null);
+        return cached("mot:" + key + "\n" + itunes, () -> {
             int w = hd ? 640 : 320, h = hd ? 480 : 240;
             if (coverArt) {
-                var fields = trackFields(dls);
-                BufferedImage imported = libraryArt == null ? null : image(libraryArt.url());
                 Track metadata = libraryArt == null ? null : new Track(libraryArt.artist(), libraryArt.title(), libraryArt.url());
-                TrackCover trackCover = imported != null ? new TrackCover(metadata, imported)
-                        : fields == null ? null : itunesCover(fields);
+                TrackCover trackCover = null;
+                if (libraryArt != null && (!playlist || itunes == null)) {
+                    BufferedImage imported = image(libraryArt.url());
+                    if (imported != null) trackCover = new TrackCover(metadata, imported);
+                }
+                if (trackCover == null) trackCover = cover(itunes);
+                if (playlist && itunes != null) metadata = itunes;
                 if (fields != null && trackCover == null) trackCover = musicBrainzCover(fields);
                 BufferedImage logo = image(logoUrl);
                 BufferedImage mainImage = trackCover != null ? trackCover.image() : logo;
@@ -119,21 +139,41 @@ final class DabArtworkAssets {
         }
     }
 
-    private static TrackCover itunesCover(String[] fields) {
+    static synchronized CompletableFuture<Track> itunesTrack(String artist, String title) {
+        var key = List.of(artist, title);
+        long now = System.currentTimeMillis();
+        var entry = ITUNES.get(key);
+        if (entry != null && (!entry.result().isDone() || entry.result().getNow(null) != null
+                || now - entry.createdAt() < TimeUnit.MINUTES.toMillis(10))) return entry.result();
+        try {
+            var result = CompletableFuture.supplyAsync(() -> searchItunes(new String[]{artist, title}), WORKER)
+                    .exceptionally(error -> null);
+            ITUNES.put(key, new TrackLookup(now, result));
+            if (ITUNES.size() > 512) ITUNES.remove(ITUNES.keySet().iterator().next());
+            return result;
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            return new CompletableFuture<>();
+        }
+    }
+
+    private static Track searchItunes(String[] fields) {
         String search = (fields[0] + " " + fields[1]).replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ").strip();
         if (search.isEmpty()) return null;
         try {
             String term = URLEncoder.encode(search, StandardCharsets.UTF_8);
             byte[] data = download("https://itunes.apple.com/search?country=US&media=music&entity=song&limit=20&term=" + term);
-            Track track = matchTrack(fields, new String(data, StandardCharsets.UTF_8));
-            if (track == null) return null;
-            String enlarged = track.artwork().replace("100x100", "600x600");
-            BufferedImage cover = image(enlarged);
-            if (cover == null && !enlarged.equals(track.artwork())) cover = image(track.artwork());
-            return cover == null ? null : new TrackCover(track, cover);
+            return matchTrack(fields, new String(data, StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException ignored) {
             return null;
         }
+    }
+
+    private static TrackCover cover(Track track) {
+        if (track == null || track.artwork().isBlank()) return null;
+        String enlarged = track.artwork().replace("100x100", "600x600");
+        BufferedImage cover = image(enlarged);
+        if (cover == null && !enlarged.equals(track.artwork())) cover = image(track.artwork());
+        return cover == null ? null : new TrackCover(track, cover);
     }
 
     private static Track matchTrack(String[] fields, String response) {
@@ -142,7 +182,7 @@ final class DabArtworkAssets {
         int bestScore = 0;
         for (var element : results) {
             JsonObject result = element.getAsJsonObject();
-            if (!result.has("artistName") || !result.has("trackName") || !result.has("artworkUrl100")) continue;
+            if (!result.has("artistName") || !result.has("trackName")) continue;
             String artist = result.get("artistName").getAsString();
             String title = result.get("trackName").getAsString();
             String normalizedTitle = normalize(title);
@@ -151,12 +191,11 @@ final class DabArtworkAssets {
             if (normalizedTitle.equals(normalize(fields[1]))) score = artistMatch(artist, fields[0]);
             if (normalizedTitle.equals(normalize(fields[0]))) score = Math.max(score, artistMatch(artist, fields[1]));
             if (score <= bestScore) continue;
-            String artwork = result.get("artworkUrl100").getAsString();
+            String artwork = result.has("artworkUrl100") ? result.get("artworkUrl100").getAsString() : "";
             URI uri = URI.create(artwork);
-            if ("https".equals(uri.getScheme()) && uri.getHost() != null && uri.getHost().endsWith(".mzstatic.com")) {
-                best = new Track(artist, title, artwork);
-                bestScore = score;
-            }
+            boolean valid = "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getHost().endsWith(".mzstatic.com");
+            best = new Track(artist, title, valid ? artwork : "");
+            bestScore = score;
         }
         return best;
     }

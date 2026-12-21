@@ -64,9 +64,9 @@ public final class TerrainSurvey {
     private static volatile TerrainSurvey active;
 
     final Map<String, Dimension> dimensions = new ConcurrentHashMap<>();
-    private final LinkedHashMap<PathKey, Double> pathLoss = new LinkedHashMap<>(256, 0.75f, true);
+    private final LinkedHashMap<PathKey, TraceResult> pathLoss = new LinkedHashMap<>(256, 0.75f, true);
     private final LinkedHashMap<PathKey, PathSample> nearbyLoss = new LinkedHashMap<>(256, 0.75f, true);
-    private final Map<PathKey, CompletableFuture<Double>> deferredPaths = new LinkedHashMap<>();
+    private final Map<PathKey, CompletableFuture<TraceResult>> deferredPaths = new LinkedHashMap<>();
     private final ThreadPoolExecutor pathWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(MAX_DEFERRED_PATHS), task -> {
                 Thread thread = new Thread(task, "radio-terrain-paths");
@@ -83,7 +83,6 @@ public final class TerrainSurvey {
     private volatile boolean paused = true;
     private volatile boolean running = true;
     private final AtomicLong terrainRevision = new AtomicLong();
-    private long pathRevision;
     private int traceBudget;
     private int ticks;
     private int localCursor;
@@ -272,12 +271,35 @@ public final class TerrainSurvey {
 
     private void scan() {
         try {
+            for (Dimension dimension : dimensions.values()) restoreCachedTerrain(dimension);
             while (running) {
                 for (Dimension dimension : dimensions.values()) scanDimension(dimension);
                 Thread.sleep(60_000);
             }
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    private void restoreCachedTerrain(Dimension dimension) throws InterruptedException {
+        if (!Files.isDirectory(dimension.cache)) return;
+        try (var files = Files.newDirectoryStream(dimension.cache, "r.*.bin")) {
+            for (Path cache : files) {
+                if (!running || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                String name = cache.getFileName().toString();
+                String region = name.substring(0, name.length() - 4) + ".mca";
+                var matcher = REGION_NAME.matcher(region);
+                if (!matcher.matches() || !Files.isRegularFile(dimension.regions.resolve(region))) continue;
+                try {
+                    int x = Integer.parseInt(matcher.group(1)), z = Integer.parseInt(matcher.group(2));
+                    var tile = TerrainRegion.read(cache, x, z, dimension.minY, dimension.bits);
+                    if (tile != null && tile.hasTerrain) publish(dimension, ChunkPos.asLong(x, z), tile);
+                } catch (IOException | NumberFormatException failure) {
+                    Radio.LOGGER.debug("Could not restore radio terrain cache {}", cache, failure);
+                }
+            }
+        } catch (IOException failure) {
+            Radio.LOGGER.warn("Could not list radio terrain cache {}", dimension.cache, failure);
         }
     }
 
@@ -320,12 +342,13 @@ public final class TerrainSurvey {
             } catch (IOException failure) {
                 Radio.LOGGER.debug("Rebuilding unreadable radio terrain cache {}", cache, failure);
             }
-            if (current != null) publish(dimension, key, current);
+            if (current != null && current.hasTerrain) publish(dimension, key, current);
         }
-        if (current != null && current.modified == modified && current.size == size) return;
+        if (current != null && current.hasTerrain && current.modified == modified && current.size == size) return;
 
         TerrainRegion tile = new TerrainRegion(x, z, modified, size);
-        for (int slot : TerrainRegion.occupiedSlots(file)) {
+        int[] occupiedSlots = TerrainRegion.occupiedSlots(file);
+        for (int slot : occupiedSlots) {
             awaitIdle();
             ChunkPos pos = new ChunkPos(x * 32 + (slot & 31), z * 32 + (slot >>> 5));
             var visitor = new CollectFields(new FieldSelector(StringTag.TYPE, "Status"),
@@ -340,12 +363,13 @@ public final class TerrainSurvey {
         awaitIdle();
         var after = Files.readAttributes(file, BasicFileAttributes.class);
         if (!attrs.lastModifiedTime().equals(after.lastModifiedTime()) || size != after.size()) {
-            if (!dedicated && current == null && tile.hasTerrain) {
+            if (!dedicated && (current == null || !current.hasTerrain) && tile.hasTerrain) {
                 // Display the snapshot while saves are ongoing. The next pass rechecks the region.
                 publish(dimension, key, new TerrainRegion(tile, -1, -1));
             }
             return;
         }
+        if (current != null) tile.fillMissingChunks(current, occupiedSlots);
         publish(dimension, key, tile);
         tile.write(cache, dimension.minY, dimension.bits);
     }
@@ -369,39 +393,27 @@ public final class TerrainSurvey {
         if (terrain == null || terrain.tiles.isEmpty() && terrain.liveTiles.isEmpty()) return 0;
         Vec3 start = quantize(source);
         Vec3 end = quantize(receiver);
-        invalidatePaths();
+        long revision = terrainRevision.get();
         PathKey key = new PathKey(dimension, start, end, frequencyKhz);
-        Double cached = pathLoss.get(key);
-        if (cached != null) return cached;
-        int cost = traceCost(start, end);
-        if (cost > MAX_TRACE_CELLS) return 0;
+        TraceResult cached = pathLoss.get(key);
+        if (cached != null && cached.revision == revision) return cached.loss;
+        int cost = Math.min(MAX_TRACE_CELLS, traceCost(start, end));
         if (cost > traceBudget) {
-            double nearby = nearbyPathLoss(key);
             if (deferredPaths.size() < MAX_DEFERRED_PATHS) {
-                deferredPaths.computeIfAbsent(key, path -> CompletableFuture.supplyAsync(
-                        () -> trace(terrain, start, end, frequencyKhz, null), pathWorker));
+                deferredPaths.computeIfAbsent(key, path -> CompletableFuture.supplyAsync(() -> {
+                    long sampleRevision = terrainRevision.get();
+                    return new TraceResult(trace(terrain, start, end, frequencyKhz, null), sampleRevision);
+                }, pathWorker));
             }
-            return nearby;
+            return cached == null ? nearbyPathLoss(key) : cached.loss;
         }
         traceBudget -= cost;
         double loss = trace(terrain, start, end, frequencyKhz, null);
-        rememberPath(key, loss);
+        rememberPath(key, new TraceResult(loss, revision));
         return loss;
     }
 
-    private void invalidatePaths() {
-        long revision = terrainRevision.get();
-        if (pathRevision == revision) return;
-        pathLoss.clear();
-        nearbyLoss.clear();
-        deferredPaths.values().forEach(future -> future.cancel(false));
-        deferredPaths.clear();
-        pathWorker.getQueue().clear();
-        pathRevision = revision;
-    }
-
     private void collectPaths() {
-        invalidatePaths();
         for (var iterator = deferredPaths.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             var future = entry.getValue();
@@ -411,10 +423,12 @@ public final class TerrainSurvey {
         }
     }
 
-    private void rememberPath(PathKey key, double loss) {
-        pathLoss.put(key, loss);
+    private void rememberPath(PathKey key, TraceResult result) {
+        TraceResult previous = pathLoss.get(key);
+        if (previous != null && previous.revision > result.revision) return;
+        pathLoss.put(key, result);
         if (pathLoss.size() > MAX_CACHED_PATHS) pathLoss.pollFirstEntry();
-        nearbyLoss.put(key.withReceiver(receiverBucket(key.receiver)), new PathSample(key.receiver, loss));
+        nearbyLoss.put(key.withReceiver(receiverBucket(key.receiver)), new PathSample(key.receiver, result.loss));
         if (nearbyLoss.size() > MAX_CACHED_PATHS) nearbyLoss.pollFirstEntry();
     }
 
@@ -456,7 +470,6 @@ public final class TerrainSurvey {
     static Profile inspect(Dimension terrain, Vec3 source, Vec3 receiver, int frequencyKhz) {
         Vec3 start = quantize(source);
         Vec3 end = quantize(receiver);
-        if (traceCost(start, end) > MAX_TRACE_CELLS) return null;
         List<ProfileCell> cells = new ArrayList<>();
         double loss = trace(terrain, start, end, frequencyKhz, cells);
         return new Profile(start, end, Math.hypot(end.x - start.x, end.z - start.z), terrain.lossEnabled,
@@ -495,7 +508,7 @@ public final class TerrainSurvey {
         if (!(baselineSnr > -20)) return 0;
         Vec3 start = quantize(source);
         Vec3 end = quantize(receiver);
-        return traceCost(start, end) <= MAX_TRACE_CELLS ? trace(terrain, start, end, frequencyKhz, null) : 0;
+        return trace(terrain, start, end, frequencyKhz, null);
     }
 
     private static double trace(Dimension dimension, Vec3 start, Vec3 end, int frequencyKhz,
@@ -504,6 +517,20 @@ public final class TerrainSurvey {
         if (distance == 0 || (profile == null && distance <= ENDPOINT_CLEARANCE * 2)) return 0;
         double dx = end.x - start.x;
         double dz = end.z - start.z;
+        double edge = ENDPOINT_CLEARANCE / distance;
+        var diffraction = new TerrainDiffraction();
+        double wavelength = 299_792.458 / frequencyKhz;
+        if (traceCost(start, end) > MAX_TRACE_CELLS) {
+            for (int i = 0; i < MAX_TRACE_CELLS; i++) {
+                double enter = i / (double) MAX_TRACE_CELLS;
+                double exit = (i + 1.0) / MAX_TRACE_CELLS;
+                double t = (enter + exit) / 2;
+                short height = dimension.height(Mth.floor((start.x + dx * t) / 4),
+                        Mth.floor((start.z + dz * t) / 4));
+                sampleObstruction(diffraction, profile, height, start.y, end.y, distance, wavelength, edge, enter, exit);
+            }
+            return diffraction.lossDb();
+        }
         int x = Mth.floor(start.x / 4);
         int z = Mth.floor(start.z / 4);
         int stepX = Double.compare(dx, 0);
@@ -512,33 +539,12 @@ public final class TerrainSurvey {
         double strideZ = 4 / Math.abs(dz);
         double nextX = strideX / 2;
         double nextZ = strideZ / 2;
-        double edge = ENDPOINT_CLEARANCE / distance;
         double enter = 0;
-        var diffraction = new TerrainDiffraction();
-        double wavelength = 299_792.458 / frequencyKhz;
         while (enter < (profile == null ? 1 - edge : 1)) {
             double exit = Math.min(1, Math.min(nextX, nextZ));
-            double checkedStart = Math.max(enter, edge);
-            double checkedEnd = Math.min(exit, 1 - edge);
-            boolean checked = checkedEnd > checkedStart;
-            if (exit > enter && (checked || profile != null)) {
+            if (exit > enter && (Math.min(exit, 1 - edge) > Math.max(enter, edge) || profile != null)) {
                 short height = dimension.height(x, z);
-                boolean known = height != TerrainRegion.UNKNOWN;
-                double t = (checkedStart + checkedEnd) / 2;
-                double obstruction = checked && known ? height - Mth.lerp(t, start.y, end.y) : 0;
-                if (obstruction > 0) {
-                    double endpointDistance = Math.min(t, 1 - t) * distance;
-                    double blend = Mth.clamp((endpointDistance - ENDPOINT_CLEARANCE) / ENDPOINT_BLEND, 0, 1);
-                    double fresnelRadius = Math.sqrt(wavelength * distance * t * (1 - t));
-                    double v = obstruction * Math.sqrt(2) / fresnelRadius * blend * blend * (3 - 2 * blend);
-                    diffraction.add(v, fresnelRadius, (checkedEnd - checkedStart) * distance);
-                } else {
-                    diffraction.finishObstruction();
-                }
-                if (profile != null) {
-                    profile.add(new ProfileCell(enter * distance, exit * distance,
-                            known ? (int) height : null, checked, obstruction > 0));
-                }
+                sampleObstruction(diffraction, profile, height, start.y, end.y, distance, wavelength, edge, enter, exit);
             }
             if (nextX <= exit) {
                 nextX += strideX;
@@ -551,6 +557,27 @@ public final class TerrainSurvey {
             enter = exit;
         }
         return diffraction.lossDb();
+    }
+
+    private static void sampleObstruction(TerrainDiffraction diffraction, List<ProfileCell> profile, short height,
+                                          double startY, double endY, double distance, double wavelength,
+                                          double edge, double enter, double exit) {
+        double from = Math.max(enter, edge), to = Math.min(exit, 1 - edge);
+        boolean checked = to > from;
+        boolean known = height != TerrainRegion.UNKNOWN;
+        double t = (from + to) / 2;
+        double obstruction = checked && known ? height - Mth.lerp(t, startY, endY) : 0;
+        if (obstruction > 0) {
+            double endpointDistance = Math.min(t, 1 - t) * distance;
+            double blend = Math.clamp((endpointDistance - ENDPOINT_CLEARANCE) / ENDPOINT_BLEND, 0, 1);
+            double fresnelRadius = Math.sqrt(wavelength * distance * t * (1 - t));
+            double v = obstruction * Math.sqrt(2) / fresnelRadius * blend * blend * (3 - 2 * blend);
+            diffraction.add(v, fresnelRadius, (to - from) * distance);
+        } else {
+            diffraction.finishObstruction();
+        }
+        if (profile != null) profile.add(new ProfileCell(enter * distance, exit * distance,
+                known ? (int) height : null, checked, obstruction > 0));
     }
 
     private static final class TerrainDiffraction {
@@ -597,6 +624,7 @@ public final class TerrainSurvey {
         }
     }
     private record PathSample(Vec3 receiver, double loss) { }
+    private record TraceResult(double loss, long revision) { }
 
     record Dimension(Path regions, Path cache, ChunkScanAccess scanner, int minY, int bits, boolean lossEnabled,
                      Map<Long, TerrainRegion> tiles, Map<Long, TerrainRegion> liveTiles) {

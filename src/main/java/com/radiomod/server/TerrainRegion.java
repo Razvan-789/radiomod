@@ -47,6 +47,20 @@ final class TerrainRegion {
         return true;
     }
 
+    void fillMissingChunks(TerrainRegion previous, int[] occupiedSlots) {
+        for (int slot : occupiedSlots) {
+            int startX = (slot & 31) * 4;
+            int startZ = (slot >>> 5) * 4;
+            for (int z = startZ; z < startZ + 4; z++) {
+                for (int x = startX; x < startX + 4; x++) {
+                    int index = z * GRID_SIZE + x;
+                    if (heights[index] == UNKNOWN) heights[index] = previous.heights[index];
+                    hasTerrain |= heights[index] != UNKNOWN;
+                }
+            }
+        }
+    }
+
     /** Header entries are discovery hints. Minecraft's storage worker resolves all actual chunk reads. */
     static int[] occupiedSlots(Path source) throws IOException {
         ByteBuffer header = ByteBuffer.allocate(4096);

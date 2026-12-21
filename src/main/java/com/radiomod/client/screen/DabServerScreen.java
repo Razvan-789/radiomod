@@ -1,25 +1,23 @@
 package com.radiomod.client.screen;
 
 import com.radiomod.menu.DabServerMenu;
+import java.util.List;
 import com.radiomod.network.SetDabServerConfigPayload;
 import com.radiomod.signal.DynamicRadioTextResolver;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
-public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
+public class DabServerScreen extends DashboardConfigScreen<DabServerMenu> {
     private static final int ENSEMBLE_LIST_ROWS = 6;
     private static final int STATION_LIST_ROWS = 8;
-    private static final int PANEL = 0xFF17212C;
-    private static final int PANEL_BORDER = 0xFF42627D;
-    private static final int TEXT = 0xFFE7F0F8;
-    private static final int MUTED_TEXT = 0xFFAFC4D5;
+    private static final int TEXT = DashboardControls.TEXT;
+    private static final int MUTED_TEXT = DashboardControls.MUTED;
 
     private final Button[] ensembleButtons = new Button[ENSEMBLE_LIST_ROWS];
     private final Button[] stationButtons = new Button[STATION_LIST_ROWS];
@@ -36,9 +34,8 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     private Button renameStationButton;
     private Button dlsModeButton;
     private Button dlsPlusButton;
-    private Button icyButton;
     private Button saveButton;
-    private Button uploadAudioButton;
+    private Button audioButton;
     private EditBox ensembleNameInput;
     private EditBox sidInput;
     private EditBox labelInput;
@@ -46,9 +43,9 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     private EditBox dlsUrlInput;
     private Button encodingButton;
     private Button tiiEditorButton;
+    private Button copyMuxButton, pasteMuxButton, copyStationButton, pasteStationButton;
     private EditBox motUrlInput;
     private EditBox streamUrlInput;
-    private Button streamHistoryButton;
     private EditBox bitrateInput;
     private EditBox ptyInput;
     private EditBox licInput;
@@ -73,52 +70,50 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         int left = leftPos;
         int top = topPos;
 
-        encodingButton = addRenderableWidget(Button.builder(Component.literal("SPI"), button -> {
+        encodingButton = control(Component.literal("SPI"), button -> {
             if (stationDirty) saveStationForm();
             minecraft.setScreen(new DabEncodingScreen(this, menu, menu.getMode() == DabServerMenu.MODE_STATION_DETAIL));
-        }).bounds(left + 288, top + 8, 96, 20).build());
+        }, left + 288, top + 8, 96, 20, "⚙", "Configure multiplex capacity and station logos, or the selected service codec, protection and artwork.");
 
-        tiiEditorButton = addRenderableWidget(Button.builder(Component.literal("TII editor"), button ->
-                minecraft.setScreen(new DabTiiEditorScreen(this, menu)))
-                .bounds(left + 390, top + 8, 98, 20).build());
+        tiiEditorButton = control(Component.literal("TII editor"), button ->
+                minecraft.setScreen(new DabTiiEditorScreen(this, menu)), left + 390, top + 8, 98, 20, "⌖", "See transmitters linked to this multiplex and edit their identification codes.");
 
-        backButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.back"), button -> click(DabServerMenu.BUTTON_BACK))
-                .bounds(left + 12, top + 8, 60, 20).build());
-        renameMuxButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.dab_server.rename_mux"), button -> {
+        backButton = control(Component.translatable("screen.radio.back"), button -> click(DabServerMenu.BUTTON_BACK), left + 12, top + 8, 60, 20, "‹", "Return to the previous level of the DAB Server.");
+        renameMuxButton = control(Component.translatable("screen.radio.dab_server.rename_mux"), button -> {
                     focusMuxNameOnReturn = true;
                     click(DabServerMenu.BUTTON_EDIT_ENSEMBLE_NAME);
-                }).bounds(left + 390, top + 8, 98, 20).build());
+                }, left + 390, top + 8, 98, 20, "✎", "Edit the selected multiplex name as shown on compatible receivers.");
 
         for (int i = 0; i < ENSEMBLE_LIST_ROWS; i++) {
             final int row = i;
-            ensembleButtons[i] = addRenderableWidget(Button.builder(Component.empty(), button ->
-                            click(DabServerMenu.encodeSelectEnsembleButtonId(menu.getEnsemblePageStart() + row)))
-                    .bounds(left + 16, top + 66 + i * 26, 164, 22).build());
+            ensembleButtons[i] = control(Component.empty(), button ->
+                            click(DabServerMenu.encodeSelectEnsembleButtonId(menu.getEnsemblePageStart() + row)), left + 16, top + 66 + i * 26, 164, 22, "≡", "Open this multiplex. A multiplex carries several stations on one DAB channel.");
         }
         for (int i = 0; i < STATION_LIST_ROWS; i++) {
             final int row = i;
-            stationButtons[i] = addRenderableWidget(Button.builder(Component.empty(), button ->
-                            click(DabServerMenu.encodeSelectStationButtonId(menu.getStationPageStart() + row)))
-                    .bounds(left + 204, top + 62 + i * 22, 280, 20).build());
+            stationButtons[i] = control(Component.empty(), button ->
+                            click(DabServerMenu.encodeSelectStationButtonId(menu.getStationPageStart() + row)), left + 204, top + 62 + i * 22, 280, 20, "♫", "Open station settings for audio, name and radio text.");
         }
 
-        ensemblePrevButton = addRenderableWidget(Button.builder(Component.literal("<"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_PREV))
-                .bounds(left + 16, top + 238, 28, 20).build());
-        ensembleNextButton = addRenderableWidget(Button.builder(Component.literal(">"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_NEXT))
-                .bounds(left + 152, top + 238, 28, 20).build());
-        stationPrevButton = addRenderableWidget(Button.builder(Component.literal("<"), button -> click(DabServerMenu.BUTTON_STATION_PREV))
-                .bounds(left + 204, top + 240, 28, 20).build());
-        stationNextButton = addRenderableWidget(Button.builder(Component.literal(">"), button -> click(DabServerMenu.BUTTON_STATION_NEXT))
-                .bounds(left + 456, top + 240, 28, 20).build());
+        ensemblePrevButton = control(Component.literal("<"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_PREV), left + 16, top + 238, 28, 20, "", "Show the previous page of multiplexes.");
+        ensembleNextButton = control(Component.literal(">"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_NEXT), left + 152, top + 238, 28, 20, "", "Show the next page of multiplexes.");
+        stationPrevButton = control(Component.literal("<"), button -> click(DabServerMenu.BUTTON_STATION_PREV), left + 204, top + 240, 28, 20, "", "Show the previous page of stations.");
+        stationNextButton = control(Component.literal(">"), button -> click(DabServerMenu.BUTTON_STATION_NEXT), left + 456, top + 240, 28, 20, "", "Show the next page of stations.");
 
-        addEnsembleButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.dab_server.add_mux"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_ADD))
-                .bounds(left + 16, top + 268, 80, 20).build());
-        removeEnsembleButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.dab_server.remove_mux"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_REMOVE))
-                .bounds(left + 100, top + 268, 80, 20).build());
-        addStationButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.dab_server.add_station"), button -> click(DabServerMenu.BUTTON_STATION_ADD))
-                .bounds(left + 204, top + 268, 130, 20).build());
-        removeStationButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.dab_server.remove_station"), button -> click(DabServerMenu.BUTTON_STATION_REMOVE))
-                .bounds(left + 338, top + 268, 146, 20).build());
+        addEnsembleButton = control(Component.translatable("screen.radio.dab_server.add_mux"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_ADD), left + 16, top + 268, 80, 20, "+", "Create a multiplex that a DAB transmitter can broadcast.");
+        removeEnsembleButton = control(Component.translatable("screen.radio.dab_server.remove_mux"), button -> click(DabServerMenu.BUTTON_ENSEMBLE_REMOVE), left + 100, top + 268, 80, 20, "−", "Delete the selected multiplex and its stations.");
+        addStationButton = control(Component.translatable("screen.radio.dab_server.add_station"), button -> click(DabServerMenu.BUTTON_STATION_ADD), left + 204, top + 268, 130, 20, "+", "Add a service to the selected multiplex if it has enough capacity.");
+        removeStationButton = control(Component.translatable("screen.radio.dab_server.remove_station"), button -> click(DabServerMenu.BUTTON_STATION_REMOVE), left + 338, top + 268, 146, 20, "−", "Delete the selected station from this multiplex.");
+        copyMuxButton = control(Component.literal("Copy MUX"),
+                button -> applyAction("copy_mux", ""), left + 204, top + 268, 80, 20, "", "Copy this multiplex and all its stations to paste on another DAB Server.");
+        pasteMuxButton = control(Component.literal("Paste MUX"),
+                button -> applyAction("paste_mux", ""), left + 288, top + 268, 80, 20, "", "Paste a copied multiplex as a new entry on this DAB Server.");
+        copyStationButton = control(Component.literal("Copy station"), button -> {
+            if (stationDirty) saveStationForm("copy_station_form");
+            else applyAction("copy_station", "");
+        }, left + 16, top + 268, 164, 20, "", "Copy this station and its settings to paste into another multiplex on this server.");
+        pasteStationButton = control(Component.literal("Paste station"),
+                button -> applyAction("paste_station", ""), left + 118, top + 268, 80, 20, "", "Paste the copied station if there is enough capacity and its SID is free.");
 
         ensembleNameInput = addInput(left + 204, top + 94, 280, 32, "screen.radio.dab_server.ensemble_name", "screen.radio.dab_server.ensemble_name_hint");
         sidInput = addInput(left + 294, top + 62, 190, 8, "screen.radio.dab_server.sid", "screen.radio.dab_server.sid_hint");
@@ -129,43 +124,20 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         dlsTextInput = addInput(left + 294, top + 134, 190, 128, "screen.radio.dab_server.dls_text", "screen.radio.dab_server.dls_text_hint");
         dlsUrlInput = addInput(left + 294, top + 134, 190, 200, "screen.radio.dab_server.dls_url", "screen.radio.dab_server.dls_url_hint");
         motUrlInput = addInput(left + 294, top + 158, 190, 200, "screen.radio.dab_server.mot_url", "screen.radio.dab_server.mot_url_hint");
-        streamUrlInput = addInput(left + 294, top + 182, 116, 200, "screen.radio.dab_server.stream_url", "screen.radio.dab_server.stream_url_hint");
+        streamUrlInput = addInput(left + 294, top + 182, 190, 200, "screen.radio.dab_server.stream_url", "screen.radio.dab_server.stream_url_hint");
         bitrateInput = addInput(left + 294, top + 206, 190, 4, "screen.radio.dab_server.bitrate", "screen.radio.dab_server.bitrate_hint");
         bitrateInput.setFilter(this::isNumericInput);
 
-        dlsModeButton = addRenderableWidget(Button.builder(Component.empty(), button -> click(DabServerMenu.BUTTON_STATION_DLS_MODE_TOGGLE))
-                .bounds(left + 204, top + 232, 112, 22).build());
-        dlsPlusButton = addRenderableWidget(Button.builder(Component.empty(), button -> {
+        dlsModeButton = control(Component.literal("Text source ▾"), this::openTextSource,
+                left + 204, top + 232, 112, 22, "≡", "Choose where the scrolling text shown on DAB radios comes from.");
+        dlsPlusButton = control(Component.empty(), button -> {
                     if (stationDirty) saveStationForm();
                     applyAction("set_dls_plus", Boolean.toString(!menu.isStationDlsPlus()));
-                }).bounds(left + 320, top + 232, 80, 22).build());
-        dlsPlusButton.setTooltip(Tooltip.create(Component.literal("Tag DLS as Artist - Title")));
-        icyButton = addRenderableWidget(Button.builder(Component.literal("Use ICY"), button -> {
-                    if (stationDirty) saveStationForm();
-                    applyAction("set_dls_url", "icy:stream");
-                    dlsUrlInput.setValue("icy:stream");
-                    if (!menu.isStationDlsUrlMode()) click(DabServerMenu.BUTTON_STATION_DLS_MODE_TOGGLE);
-                }).bounds(left + 404, top + 232, 80, 22).build());
-        renameStationButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.dab_server.rename_station"), button -> saveStationForm())
-                .bounds(left + 204, top + 264, 154, 24).build());
-        renameStationButton.setTooltip(Tooltip.create(Component.translatable("screen.radio.dab_server.rename_station_hint")));
-        saveButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.save"), button -> applyCurrentInputs())
-                .bounds(left + 378, top + 264, 106, 24).build());
-        uploadAudioButton = addRenderableWidget(Button.builder(Component.literal("LIBRARY"), button -> {
-                    if (stationDirty) {
-                        saveStationForm();
-                    }
-                    minecraft.setScreen(new AudioLibraryScreen(this, menu.containerId, false));
-                })
-                .bounds(left + 204, top + 182, 84, 20).build());
-        uploadAudioButton.setTooltip(Tooltip.create(Component.literal("Choose audio uploaded with a Recorder")));
-        streamHistoryButton = addRenderableWidget(Button.builder(Component.literal("HISTORY"), button -> {
-                    if (stationDirty) saveStationForm();
-                    minecraft.setScreen(new StreamHistoryScreen(this, menu.containerId, url -> {
-                        streamUrlInput.setValue(url);
-                        saveStationForm();
-                    }));
-                }).bounds(left + 414, top + 182, 70, 20).build());
+                }, left + 320, top + 232, 80, 22, "", "Tag a message in Artist - Title format so compatible radios can display the two fields separately.");
+        renameStationButton = control(Component.translatable("screen.radio.dab_server.rename_station"), button -> saveStationForm(), left + 204, top + 264, 154, 24, "", "Save the edited station name and other station fields.");
+        saveButton = control(Component.translatable("screen.radio.save"), button -> applyCurrentInputs(), left + 378, top + 264, 106, 24, "✓", "Save the settings entered on this screen.");
+        audioButton = control(Component.literal("Audio ▾"), this::openAudioMenu,
+                left + 204, top + 182, 84, 20, "♫", "Choose Recorder audio or reuse a previous stream.");
         for (EditBox input : stationInputs()) {
             input.setResponder(value -> {
                 if (!syncingInputs) {
@@ -181,11 +153,53 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         refreshWidgets();
     }
 
+    private void openTextSource(Button button) {
+        var entries = List.of(
+                new DashboardControls.Choice("Manual text", "Send the message typed in the station's DLS field."),
+                new DashboardControls.Choice("Metadata URL", "Fetch the DLS message from a metadata URL, such as a TuneIn station link."),
+                new DashboardControls.Choice("Audio stream metadata", "Read the current song directly from the station's stream or Recorder playlist."));
+        int current = !menu.isStationDlsUrlMode() ? 0 : "icy:stream".equals(menu.getStationDlsUrl()) ? 2 : 1;
+        dropdown.toggle(button, entries, current, width, height, index -> {
+            if (stationDirty) saveStationForm();
+            if ((index != 0) != menu.isStationDlsUrlMode()) click(DabServerMenu.BUTTON_STATION_DLS_MODE_TOGGLE);
+            if (index == 2 || index == 1 && "icy:stream".equals(dlsUrlInput.getValue())) {
+                String url = index == 2 ? "icy:stream" : "";
+                applyAction("set_dls_url", url);
+                syncInput(dlsUrlInput, url);
+            }
+        });
+    }
+
+    private void openAudioMenu(Button button) {
+        dropdown.toggle(button, List.of(
+                new DashboardControls.Choice("Audio library", "Broadcast a saved song or playlist from your Recorder library."),
+                new DashboardControls.Choice("Stream history", "Reuse a stream URL previously configured for a station.")),
+                -1, width, height, index -> {
+                    if (stationDirty) saveStationForm();
+                    if (index == 0) minecraft.setScreen(new AudioLibraryScreen(this, menu.containerId, false));
+                    else minecraft.setScreen(new StreamHistoryScreen(this, menu.containerId, url -> {
+                        streamUrlInput.setValue(url);
+                        saveStationForm();
+                    }));
+                });
+    }
+
     private EditBox addInput(int x, int y, int width, int maxLength, String labelKey, String hintKey) {
         EditBox input = new EditBox(font, x, y, width, 20, Component.translatable(labelKey));
         input.setMaxLength(maxLength);
         input.setHint(Component.translatable(hintKey));
-        input.setTooltip(Tooltip.create(Component.translatable(hintKey)));
+        input.setTooltip(Tooltip.create(Component.literal(switch (labelKey) {
+            case "screen.radio.dab_server.ensemble_name" -> "The name receivers show for this group of DAB stations.";
+            case "screen.radio.dab_server.sid" -> "The hexadecimal service ID that identifies this station. Use a unique SID within this MUX.";
+            case "screen.radio.dab_server.label" -> "The station name shown in a receiver's station list.";
+            case "screen.radio.dab_server.pty" -> "Programme type code from 0 to 31. Receivers use it to identify categories such as news or music.";
+            case "LIC" -> "The language of the programme as shown by compatible receivers.";
+            case "screen.radio.dab_server.dls_text" -> "The scrolling message shown on DAB radios, such as a song or programme title.";
+            case "screen.radio.dab_server.dls_url" -> "A URL that provides the station's scrolling text. Choose Stream text to read it from the audio source.";
+            case "screen.radio.dab_server.mot_url" -> "An image URL for the DAB slideshow. Enable PAD in Service setup to send slides.";
+            case "screen.radio.dab_server.stream_url" -> "The audio stream listeners hear. Open Audio to use a recording or playlist instead.";
+            default -> "Service bitrate in kbps. A higher bitrate can improve audio but takes up more space in the multiplex.";
+        })));
         return addRenderableWidget(input);
     }
 
@@ -255,7 +269,8 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (stationDirty && menu.getMode() == DabServerMenu.MODE_STATION_DETAIL
                 && !saveButton.isMouseOver(mouseX, mouseY)
-                && !renameStationButton.isMouseOver(mouseX, mouseY)) {
+                && !renameStationButton.isMouseOver(mouseX, mouseY)
+                && !copyStationButton.isMouseOver(mouseX, mouseY)) {
             for (EditBox input : stationInputs()) {
                 if (input.visible && input.isFocused() && !input.isMouseOver(mouseX, mouseY)) {
                     saveStationForm();
@@ -268,23 +283,10 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     }
 
     @Override
-    public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(guiGraphics, mouseX, mouseY, partialTick);
-        super.render(guiGraphics, mouseX, mouseY, partialTick);
-        renderTooltip(guiGraphics, mouseX, mouseY);
-    }
-
-    @Override
     protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
-        guiGraphics.fill(leftPos, topPos, leftPos + imageWidth, topPos + imageHeight, 0xFF0D1721);
-        guiGraphics.fill(leftPos, topPos, leftPos + imageWidth, topPos + 36, 0xFF20374B);
-        drawPanel(guiGraphics, leftPos + 8, topPos + 42, leftPos + 188, topPos + 262);
-        drawPanel(guiGraphics, leftPos + 196, topPos + 42, leftPos + 492, topPos + 262);
-    }
-
-    private void drawPanel(GuiGraphics guiGraphics, int x1, int y1, int x2, int y2) {
-        guiGraphics.fill(x1, y1, x2, y2, PANEL_BORDER);
-        guiGraphics.fill(x1 + 1, y1 + 1, x2 - 1, y2 - 1, PANEL);
+        DashboardControls.frame(guiGraphics, leftPos, topPos, imageWidth, imageHeight);
+        DashboardControls.panel(guiGraphics, leftPos + 8, topPos + 42, 180, 220);
+        DashboardControls.panel(guiGraphics, leftPos + 196, topPos + 42, 296, 220);
     }
 
     @Override
@@ -359,6 +361,10 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     }
 
     private void saveStationForm() {
+        saveStationForm("save_station_form");
+    }
+
+    private void saveStationForm(String action) {
         if (menu.getMode() != DabServerMenu.MODE_STATION_DETAIL) {
             return;
         }
@@ -367,7 +373,7 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
                 ptyInput.getValue(), licInput.getValue());
         pendingStationRevision = Math.max(pendingStationRevision, menu.getStationSaveRevision()) + 1;
         stationDirty = false;
-        applyAction("save_station_form", packed);
+        applyAction(action, packed);
     }
 
     private void refreshWidgets() {
@@ -413,6 +419,12 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         removeStationButton.visible = stations;
         addStationButton.active = menu.getEnsembleCount() > 0;
         removeStationButton.active = menu.getStationCount() > 0;
+        copyMuxButton.visible = pasteMuxButton.visible = ensembles;
+        copyMuxButton.active = menu.getEnsembleCount() > 0;
+        copyStationButton.visible = detail;
+        copyStationButton.active = menu.getStationCount() > 0 && pendingStationRevision < 0;
+        pasteStationButton.visible = stations;
+        pasteStationButton.active = menu.getEnsembleCount() > 0;
         ensembleNameInput.visible = ensembles;
         ensembleNameInput.setEditable(ensembles && menu.getEnsembleCount() > 0);
         sidInput.visible = detail;
@@ -425,15 +437,13 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         encodingButton.setMessage(Component.literal(detail ? "Service setup" : "MUX setup"));
         motUrlInput.visible = detail;
         streamUrlInput.visible = detail;
-        uploadAudioButton.visible = detail;
-        streamHistoryButton.visible = detail;
+        audioButton.visible = detail;
         bitrateInput.visible = detail;
         dlsModeButton.visible = detail;
         dlsPlusButton.visible = detail;
-        icyButton.visible = detail;
         dlsPlusButton.setMessage(Component.literal(menu.isStationDlsPlus() ? "DLS+ ON" : "DLS+ OFF"));
-        dlsModeButton.setMessage(Component.translatable(menu.isStationDlsUrlMode()
-                ? "screen.radio.dab_server.dls_url_mode" : "screen.radio.dab_server.dls_text_mode"));
+        dlsModeButton.setMessage(Component.literal(!menu.isStationDlsUrlMode() ? "Manual text ▾"
+                : "icy:stream".equals(menu.getStationDlsUrl()) ? "Stream text ▾" : "Metadata URL ▾"));
         saveButton.visible = ensembles || detail;
         saveButton.active = detail || menu.getEnsembleCount() > 0;
         saveButton.setMessage(Component.translatable(detail ? "screen.radio.dab_server.save_station" : "screen.radio.dab_server.save_mux"));

@@ -57,22 +57,20 @@ public final class FmReception {
                     SignalMath.calculateSnrDb(signal, SignalMath.calculateNoiseFloorDbuv(receiver)));
         }
         boolean connected = tx.hasAntennaConnected();
+        Vec3 source = antennaPosition(tx);
         double signal = SignalMath.calculateSignalDbuv(tx.getPowerW(), tx.getFrequencyKhz(), frequency,
-                connected, tx.isDirectionalEnabled(), tx.getDirectionDegrees(), position(tx), receiver,
+                connected, tx.isDirectionalEnabled(), tx.getDirectionDegrees(), source, receiver,
                 overhead, underwater) + tx.antennaGainToward(receiver);
         double environmentLoss = ReceptionEnvironment.sample(level, receiver).multipath() * 1.5;
         double snr = SignalMath.calculateSnrDb(signal - environmentLoss, SignalMath.calculateNoiseFloorDbuv(receiver));
-        BlockPos antenna = connected ? tx.getAntennaPos() : tx.getBlockPos();
         if (inOrbit) {
             Level sourceLevel = tx.getLevel();
-            Vec3 source = MovingRadioPositions.world(sourceLevel, antenna);
             double pathLoss = TerrainSurvey.lossDb(sourceLevel, source, receiver, tx.getFrequencyKhz(), snr);
             double heightLoss = 20 * Math.log10(Math.max(1, Math.abs(receiver.y - source.y) / 1_000));
             double fading = Math.sin(receiver.x * .015 + receiver.z * .021 + receiver.y * .03);
             return signal - 40 - heightLoss - pathLoss - 4 * fading;
         }
-        signal -= TerrainSurvey.lossDb(level, MovingRadioPositions.world(level, antenna),
-                receiver, tx.getFrequencyKhz(), snr);
+        signal -= TerrainSurvey.lossDb(level, source, receiver, tx.getFrequencyKhz(), snr);
         signal = MeteorScatter.signal(level, tx, receiver, frequency, signal, underwater);
         return signal - environmentLoss;
     }

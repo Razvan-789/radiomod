@@ -1,6 +1,7 @@
 package com.radiomod.client.screen;
 
 import com.radiomod.menu.DabTransmitterMenu;
+import com.radiomod.signal.DabChannel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -9,12 +10,11 @@ import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import org.lwjgl.glfw.GLFW;
 
-public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitterMenu> {
+public class DabTransmitterScreen extends DashboardConfigScreen<DabTransmitterMenu> {
     private final List<AbstractWidget> rfControls = new ArrayList<>();
     private final List<AbstractWidget> ensembleControls = new ArrayList<>();
     private EditBox frequencyInput;
@@ -53,80 +53,65 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         int inputWidth = imageWidth - 228;
         int halfWidth = (imageWidth - 36) / 2;
 
-        addRenderableWidget(Button.builder(Component.literal("X"), button -> onClose())
-                .bounds(left + imageWidth - 29, top + 8, 18, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("PRESETS"), button -> openPresets())
-                .bounds(left + imageWidth - 225, top + 34, 88, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("SITE NAME"), button ->
-                minecraft.setScreen(new SiteNameScreen(this, menu.containerId)))
-                .bounds(left + imageWidth - 225, top + 7, 88, 20).build());
-        directionalButton = addRenderableWidget(Button.builder(directionalityLabel(),
-                button -> sendButton(DabTransmitterMenu.BUTTON_DIRECTIONAL_TOGGLE))
-                .bounds(left + imageWidth - 132, top + 34, 116, 20).build());
-        rfTab = addRenderableWidget(Button.builder(Component.literal("RF / SIGNAL"), button -> setPage(false))
-                .bounds(left + 12, top + 59, halfWidth, 20).build());
-        ensembleTab = addRenderableWidget(Button.builder(Component.literal("ENSEMBLE"), button -> setPage(true))
-                .bounds(left + 24 + halfWidth, top + 59, halfWidth, 20).build());
+        control(Component.literal("×"), button -> onClose(), left + imageWidth - 29, top + 8, 18, 18,
+                "", "Close the transmitter settings.");
+        control(Component.literal("Tools ▾"), this::openTools, left + imageWidth - 128, top + 7, 92, 20,
+                "⚙", "Open presets or set the transmitter site's name.");
+        directionalButton = control(directionalityLabel(),
+                button -> sendButton(DabTransmitterMenu.BUTTON_DIRECTIONAL_TOGGLE),
+                left + imageWidth - 132, top + 34, 116, 20, "➤",
+                "Focus the broadcast in the configured direction. Turn this off to transmit in all directions.");
+        rfTab = control(Component.literal("Signal"), button -> setPage(false),
+                left + 12, top + 59, halfWidth, 20, "≋", "Configure broadcast frequency, channel and power.");
+        ensembleTab = control(Component.literal("Ensemble"), button -> setPage(true),
+                left + 24 + halfWidth, top + 59, halfWidth, 20, "≡", "Choose the DAB Server and the group of services to transmit.");
 
         rfButton("-10 kHz", left + 16, top + 106, 64, DabTransmitterMenu.BUTTON_FREQUENCY_DOWN);
         rfButton("+10 kHz", left + 84, top + 106, 64, DabTransmitterMenu.BUTTON_FREQUENCY_UP);
         frequencyInput = input(left + 152, top + 108, inputWidth, 16, "Frequency kHz", "kHz (50000–300000)",
                 Integer.toString(menu.getFrequencyKhz()), true, true, 6);
-        rfControls.add(addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyFrequencyInput())
-                .bounds(applyX, top + 106, 52, 20).build()));
+        rfControls.add(control(Component.literal("Apply"), button -> applyFrequencyInput(), applyX, top + 106, 52, 20, "", "Save the entered broadcast frequency."));
 
-        rfButton("Previous channel", left + 16, top + 152, halfWidth,
-                DabTransmitterMenu.BUTTON_CHANNEL_DOWN);
-        rfButton("Next channel", left + 24 + halfWidth, top + 152, halfWidth,
-                DabTransmitterMenu.BUTTON_CHANNEL_UP);
+        rfButton("‹", left + 16, top + 152, 32, DabTransmitterMenu.BUTTON_CHANNEL_DOWN);
+        rfControls.add(control(Component.literal("Choose channel ▾"), this::openChannel,
+                left + 54, top + 152, imageWidth - 108, 20, "≋",
+                "Choose a standard DAB channel so receivers can find this transmitter when scanning."));
+        rfButton("›", left + imageWidth - 48, top + 152, 32, DabTransmitterMenu.BUTTON_CHANNEL_UP);
 
         rfButton("-1 W", left + 16, top + 198, 64, DabTransmitterMenu.BUTTON_POWER_DOWN);
         rfButton("+1 W", left + 84, top + 198, 64, DabTransmitterMenu.BUTTON_POWER_UP);
         powerInput = input(left + 152, top + 200, inputWidth, 16, "Transmit power", "Power in W",
                 Integer.toString(menu.getPowerW()), true, true, 6);
-        rfControls.add(addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyPowerInput())
-                .bounds(applyX, top + 198, 52, 20).build()));
+        rfControls.add(control(Component.literal("Apply"), button -> applyPowerInput(), applyX, top + 198, 52, 20, "", "Save the entered transmit power."));
 
         tiiInput = input(left + imageWidth - 142, top + 108, 62, 16, "TII code", "4 hex digits",
                 menu.getTiiCode(), false, false, 4);
         tiiInput.setFilter(value -> value.matches("(?i)[0-9a-f]{0,4}"));
-        ensembleControls.add(addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyTiiInput())
-                .bounds(applyX, top + 106, 52, 20).build()));
+        ensembleControls.add(control(Component.literal("Apply"), button -> applyTiiInput(), applyX, top + 106, 52, 20, "", "Save the transmitter identification code."));
 
-        previousMuxButton = addRenderableWidget(Button.builder(Component.literal("Previous MUX"),
-                button -> sendButton(DabTransmitterMenu.BUTTON_MUX_PREV))
-                .bounds(left + 16, top + 152, halfWidth, 20).build());
+        previousMuxButton = control(Component.literal("Previous MUX"),
+                button -> sendButton(DabTransmitterMenu.BUTTON_MUX_PREV), left + 16, top + 152, halfWidth, 20, "", "Switch to the previous multiplex on the linked server.");
         ensembleControls.add(previousMuxButton);
-        nextMuxButton = addRenderableWidget(Button.builder(Component.literal("Next MUX"),
-                button -> sendButton(DabTransmitterMenu.BUTTON_MUX_NEXT))
-                .bounds(left + 24 + halfWidth, top + 152, halfWidth, 20).build());
+        nextMuxButton = control(Component.literal("Next MUX"),
+                button -> sendButton(DabTransmitterMenu.BUTTON_MUX_NEXT), left + 24 + halfWidth, top + 152, halfWidth, 20, "", "Switch to the next multiplex on the linked server.");
         ensembleControls.add(nextMuxButton);
 
-        errorCorrectionButton = addRenderableWidget(Button.builder(errorCorrectionLabel(),
-                button -> sendButton(DabTransmitterMenu.BUTTON_ERROR_CORRECTION_NEXT))
-                .bounds(left + 16, top + 198, halfWidth, 20).build());
-        errorCorrectionButton.setTooltip(Tooltip.create(Component.literal("Fallback protection for older services. Set individual protection in the DAB Server.")));
+        errorCorrectionButton = control(protectionDropdownLabel(), this::openProtection,
+                left + 16, top + 198, halfWidth, 20, "",
+                "Choose fallback error protection for services without their own setting. Stronger protection uses more MUX capacity.");
         ensembleControls.add(errorCorrectionButton);
-        versionButton = addRenderableWidget(Button.builder(versionLabel(),
-                button -> sendButton(DabTransmitterMenu.BUTTON_DAB_VERSION_NEXT))
-                .bounds(left + 24 + halfWidth, top + 198, halfWidth, 20).build());
-        versionButton.setTooltip(Tooltip.create(Component.literal("Default codec for new services and older services without a codec set.")));
+        versionButton = control(codecDropdownLabel(), this::openCodec, left + 24 + halfWidth, top + 198, halfWidth, 20,
+                "", "Choose the fallback DAB or DAB+ codec for services without a codec set on the server.");
         ensembleControls.add(versionButton);
         int serverButtonWidth = (imageWidth - 48) / 3;
-        previousServerButton = addRenderableWidget(Button.builder(Component.literal("PREV SERVER"),
-                button -> sendButton(DabTransmitterMenu.BUTTON_SERVER_PREV))
-                .bounds(left + 16, top + 244, serverButtonWidth, 20).build());
-        previousServerButton.setTooltip(Tooltip.create(Component.literal("Link the previous available DAB server")));
+        previousServerButton = control(Component.literal("PREV SERVER"),
+                button -> sendButton(DabTransmitterMenu.BUTTON_SERVER_PREV), left + 16, top + 244, serverButtonWidth, 20, "", "Link the previous available DAB Server.");
         ensembleControls.add(previousServerButton);
-        nextServerButton = addRenderableWidget(Button.builder(Component.literal("NEXT SERVER"),
-                button -> sendButton(DabTransmitterMenu.BUTTON_SERVER_NEXT))
-                .bounds(left + 24 + serverButtonWidth, top + 244, serverButtonWidth, 20).build());
-        nextServerButton.setTooltip(Tooltip.create(Component.literal("Link the next available DAB server")));
+        nextServerButton = control(Component.literal("NEXT SERVER"),
+                button -> sendButton(DabTransmitterMenu.BUTTON_SERVER_NEXT), left + 24 + serverButtonWidth, top + 244, serverButtonWidth, 20, "", "Link the next available DAB Server.");
         ensembleControls.add(nextServerButton);
-        unlinkServerButton = addRenderableWidget(Button.builder(Component.literal("UNLINK"),
-                button -> sendButton(DabTransmitterMenu.BUTTON_SERVER_UNLINK))
-                .bounds(left + 32 + serverButtonWidth * 2, top + 244, serverButtonWidth, 20).build());
-        unlinkServerButton.setTooltip(Tooltip.create(Component.literal("Disconnect this transmitter from its DAB server")));
+        unlinkServerButton = control(Component.literal("UNLINK"),
+                button -> sendButton(DabTransmitterMenu.BUTTON_SERVER_UNLINK), left + 32 + serverButtonWidth * 2, top + 244, serverButtonWidth, 20, "", "Disconnect this transmitter from the linked DAB Server.");
         ensembleControls.add(unlinkServerButton);
         lastFrequencyText = frequencyInput.getValue();
         lastPowerText = powerInput.getValue();
@@ -134,9 +119,65 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         setPage(ensemblePage);
     }
 
+    private void openTools(Button button) {
+        dropdown.toggle(button, List.of(
+                new DashboardControls.Choice("Presets", "Save or recall transmitter settings without changing frequency or power."),
+                new DashboardControls.Choice("Site name", "Name this transmitter site for the registry, webserver and map.")),
+                -1, width, height, index -> {
+                    if (index == 0) openPresets();
+                    else minecraft.setScreen(new SiteNameScreen(this, menu.containerId));
+                });
+    }
+
+    private void openProtection(Button button) {
+        var choices = java.util.Arrays.stream(com.radiomod.signal.DabErrorCorrection.values())
+                .map(protection -> new DashboardControls.Choice(protection.getLabel(),
+                        "Starts to show errors around " + (int) protection.getThresholdSnrDb()
+                                + " dB SNR. Up to " + protection.getMuxCapacityKbps()
+                                + " kbps if the whole MUX uses this setting."))
+                .toList();
+        dropdown.toggle(button, choices, menu.getErrorCorrection().ordinal(), width, height,
+                index -> sendButton(DabTransmitterMenu.BUTTON_SET_PROTECTION_BASE + index));
+    }
+
+    private void openChannel(Button button) {
+        var choices = new ArrayList<DashboardControls.Choice>();
+        for (int i = 0; i < DabChannel.size(); i++) {
+            DabChannel channel = DabChannel.byIndex(i);
+            choices.add(new DashboardControls.Choice(
+                    String.format(Locale.ROOT, "%s  ·  %.3f MHz", channel.label(), channel.frequencyKhz() / 1000.0),
+                    "Broadcast on DAB channel " + channel.label() + "."));
+        }
+        int current = DabChannel.nearestIndexForFrequencyKhz(menu.getFrequencyKhz());
+        dropdown.toggle(button, choices, current, width, height,
+                index -> sendButton(DabTransmitterMenu.encodeSetFrequencyButtonId(DabChannel.byIndex(index).frequencyKhz())));
+    }
+
+    private void openCodec(Button button) {
+        dropdown.toggle(button, List.of(
+                new DashboardControls.Choice("DAB", "Original DAB format. Use this for older radios that cannot decode DAB+."),
+                new DashboardControls.Choice("DAB+", "Newer format that uses less bitrate for similar audio quality.")),
+                menu.getDabVersion().ordinal(), width, height, index -> sendButton(DabTransmitterMenu.BUTTON_SET_CODEC_BASE + index));
+    }
+
+    private Component protectionDropdownLabel() {
+        return Component.literal("Protection: " + menu.getErrorCorrection().getLabel() + " ▾");
+    }
+
+    private Component codecDropdownLabel() {
+        return Component.literal("Codec: " + menu.getDabVersion().getLabel() + " ▾");
+    }
+
     private void rfButton(String label, int x, int y, int width, int buttonId) {
-        rfControls.add(addRenderableWidget(Button.builder(Component.literal(label), button -> sendButton(buttonId))
-                .bounds(x, y, width, 20).build()));
+        String help = switch (buttonId) {
+            case DabTransmitterMenu.BUTTON_FREQUENCY_DOWN -> "Lower the broadcast frequency by 10 kHz.";
+            case DabTransmitterMenu.BUTTON_FREQUENCY_UP -> "Raise the broadcast frequency by 10 kHz.";
+            case DabTransmitterMenu.BUTTON_POWER_DOWN -> "Lower transmit power by one watt.";
+            case DabTransmitterMenu.BUTTON_POWER_UP -> "Raise transmit power by one watt.";
+            case DabTransmitterMenu.BUTTON_CHANNEL_DOWN -> "Tune to the previous standard DAB channel.";
+            default -> "Tune to the next standard DAB channel.";
+        };
+        rfControls.add(control(Component.literal(label), button -> sendButton(buttonId), x, y, width, 20, "", help));
     }
 
     private EditBox input(int x, int y, int width, int height, String label, String hint,
@@ -147,6 +188,11 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
             box.setFilter(this::isNumericInput);
         }
         box.setHint(Component.literal(hint));
+        box.setTooltip(Tooltip.create(Component.literal(switch (label) {
+            case "Frequency kHz" -> "Enter a frequency in kHz. Standard DAB radios scan standard channel frequencies.";
+            case "Transmit power" -> "Enter power in watts. Higher power generally increases signal strength and coverage.";
+            default -> "Enter a four-digit hexadecimal transmitter code so receivers can identify this site on an SFN.";
+        })));
         box.setValue(value);
         addRenderableWidget(box);
         (rf ? rfControls : ensembleControls).add(box);
@@ -167,6 +213,8 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
                 input.setFocused(false);
             }
         }
+        rfTab.setMessage(Component.literal(ensemble ? "Signal" : "> Signal"));
+        ensembleTab.setMessage(Component.literal(ensemble ? "> Ensemble" : "Ensemble"));
         rfTab.active = ensemble;
         ensembleTab.active = !ensemble;
         previousMuxButton.active = ensemble && menu.isServerLinked();
@@ -177,33 +225,26 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(graphics, mouseX, mouseY, partialTick);
-        super.render(graphics, mouseX, mouseY, partialTick);
-        renderTooltip(graphics, mouseX, mouseY);
-    }
-
-    @Override
     protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
-        TransmitterUi.frame(graphics, leftPos, topPos, imageWidth, imageHeight);
-        TransmitterUi.card(graphics, leftPos + 12, topPos + 86, imageWidth - 24, 42);
-        TransmitterUi.card(graphics, leftPos + 12, topPos + 132, imageWidth - 24, 42);
-        TransmitterUi.card(graphics, leftPos + 12, topPos + 178, imageWidth - 24, 42);
-        TransmitterUi.card(graphics, leftPos + 12, topPos + 224, imageWidth - 24, 42);
+        DashboardControls.frame(graphics, leftPos, topPos, imageWidth, imageHeight);
+        DashboardControls.panel(graphics, leftPos + 12, topPos + 86, imageWidth - 24, 42);
+        DashboardControls.panel(graphics, leftPos + 12, topPos + 132, imageWidth - 24, 42);
+        DashboardControls.panel(graphics, leftPos + 12, topPos + 178, imageWidth - 24, 42);
+        DashboardControls.panel(graphics, leftPos + 12, topPos + 224, imageWidth - 24, 42);
     }
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        graphics.drawString(font, imageWidth < 350 ? "DAB TX" : "DAB TRANSMITTER", 13, 13, TransmitterUi.TEXT, false);
+        graphics.drawString(font, imageWidth < 350 ? "DAB TX" : "DAB TRANSMITTER", 13, 13, DashboardControls.TEXT, false);
         TransmitterUi.status(graphics, font,
                 menu.hasAntennaConnected() ? "Antenna connected" : "Antenna missing", 16, 40,
                 menu.hasAntennaConnected());
         if (ensemblePage) {
-            graphics.drawString(font, "MUX EiD", 16, 91, TransmitterUi.ACCENT, false);
+            graphics.drawString(font, "MUX EiD", 16, 91, DashboardControls.BLUE, false);
             graphics.drawString(font, menu.isServerLinked()
                     ? String.format(java.util.Locale.ROOT, "%04X", menu.getEnsembleId()) + "  ·  Set on DAB Server"
-                    : "No multiplex linked", 16, 113, TransmitterUi.TEXT, false);
-            graphics.drawString(font, "TII CODE", imageWidth - 142, 91, TransmitterUi.ACCENT, false);
+                    : "No multiplex linked", 16, 113, DashboardControls.TEXT, false);
+            graphics.drawString(font, "TII CODE", imageWidth - 142, 91, DashboardControls.BLUE, false);
             drawCardLabel(graphics, "MULTIPLEX", menu.isServerLinked()
                     ? fit(menu.getEnsembleName(), imageWidth / 2)
                     : menu.hasServerLink() ? "SERVER UNAVAILABLE" : "LINK A DAB SERVER", 137);
@@ -222,8 +263,8 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     }
 
     private void drawCardLabel(GuiGraphics graphics, String label, String value, int y) {
-        graphics.drawString(font, label, 16, y, TransmitterUi.ACCENT, false);
-        graphics.drawString(font, value, imageWidth - 16 - font.width(value), y, TransmitterUi.MUTED, false);
+        graphics.drawString(font, label, 16, y, DashboardControls.BLUE, false);
+        graphics.drawString(font, value, imageWidth - 16 - font.width(value), y, DashboardControls.MUTED, false);
     }
 
     private String fit(String value, int maxWidth) {
@@ -246,8 +287,8 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         nextServerButton.active = ensemblePage && menu.getAvailableServerCount() > 0;
         unlinkServerButton.active = ensemblePage && menu.hasServerLink();
         directionalButton.setMessage(directionalityLabel());
-        errorCorrectionButton.setMessage(errorCorrectionLabel());
-        versionButton.setMessage(versionLabel());
+        errorCorrectionButton.setMessage(protectionDropdownLabel());
+        versionButton.setMessage(codecDropdownLabel());
     }
 
     @Override
@@ -355,11 +396,4 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         return Component.literal(menu.isDirectionalEnabled() ? "DIR ON  " + menu.getDirectionDegrees() + "°" : "DIR OFF");
     }
 
-    private Component errorCorrectionLabel() {
-        return Component.literal("EC  " + menu.getErrorCorrection().getLabel());
-    }
-
-    private Component versionLabel() {
-        return Component.literal(menu.getDabVersion().getLabel() + "  " + menu.getDabVersion().getCodecLabel());
-    }
 }

@@ -1,0 +1,57 @@
+[21dec.2026 15:54:58.928] [main/DEBUG] [io.netty.util.internal.logging.InternalLoggerFactory/]: Using Log4J2 as the default logging framework
+[21dec.2026 15:54:58.931] [main/DEBUG] [io.netty.util.ResourceLeakDetector/]: -Dio.netty.leakDetection.level: simple
+[21dec.2026 15:54:58.931] [main/DEBUG] [io.netty.util.ResourceLeakDetector/]: -Dio.netty.leakDetection.targetRecords: 4
+[21dec.2026 15:54:58.938] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: -Dio.netty.noUnsafe: false
+[21dec.2026 15:54:58.939] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: Java version: 21
+[21dec.2026 15:54:58.939] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: sun.misc.Unsafe.theUnsafe: available
+[21dec.2026 15:54:58.940] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: sun.misc.Unsafe.copyMemory: available
+[21dec.2026 15:54:58.940] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: sun.misc.Unsafe.storeFence: available
+[21dec.2026 15:54:58.940] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: java.nio.Buffer.address: available
+[21dec.2026 15:54:58.940] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: direct buffer constructor: unavailable
+java.lang.UnsupportedOperationException: Reflective setAccessible(true) disabled
+	at io.netty.util.internal.ReflectionUtil.trySetAccessible(ReflectionUtil.java:31) ~[netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.util.internal.PlatformDependent0$5.run(PlatformDependent0.java:289) ~[netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:319) ~[?:?]
+	at io.netty.util.internal.PlatformDependent0.<clinit>(PlatformDependent0.java:282) [netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.util.internal.PlatformDependent.isAndroid(PlatformDependent.java:333) [netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.util.internal.PlatformDependent.<clinit>(PlatformDependent.java:88) [netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.buffer.UnpooledByteBufAllocator.<clinit>(UnpooledByteBufAllocator.java:37) [netty-buffer-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.buffer.Unpooled.<clinit>(Unpooled.java:75) [netty-buffer-4.1.97.Final.jar:4.1.97.Final]
+	at CatalogRoundTrip.main(CatalogRoundTrip.java:15) [CatalogRoundTrip.java:?]
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103) ~[?:?]
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580) ~[?:?]
+	at jdk.compiler@21.0.12.1/com.sun.tools.javac.launcher.Main.execute(Main.java:484) [jdk.compiler:?]
+	at jdk.compiler@21.0.12.1/com.sun.tools.javac.launcher.Main.run(Main.java:208) [jdk.compiler:?]
+	at jdk.compiler@21.0.12.1/com.sun.tools.javac.launcher.Main.main(Main.java:135) [jdk.compiler:?]
+[21dec.2026 15:54:58.944] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: java.nio.Bits.unaligned: available, true
+[21dec.2026 15:54:58.944] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: jdk.internal.misc.Unsafe.allocateUninitializedArray(int): unavailable
+java.lang.IllegalAccessException: class io.netty.util.internal.PlatformDependent0$7 cannot access class jdk.internal.misc.Unsafe (in module java.base) because module java.base does not export jdk.internal.misc to unnamed module @75b21c3b
+	at java.base/jdk.internal.reflect.Reflection.newIllegalAccessException(Reflection.java:394) ~[?:?]
+	at java.base/java.lang.reflect.AccessibleObject.checkAccess(AccessibleObject.java:714) ~[?:?]
+	at java.base/java.lang.reflect.Method.invoke(Method.java:571) ~[?:?]
+	at io.netty.util.internal.PlatformDependent0$7.run(PlatformDependent0.java:411) ~[netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at java.base/java.security.AccessController.doPrivileged(AccessController.java:319) ~[?:?]
+	at io.netty.util.internal.PlatformDependent0.<clinit>(PlatformDependent0.java:402) [netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.util.internal.PlatformDependent.isAndroid(PlatformDependent.java:333) [netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.util.internal.PlatformDependent.<clinit>(PlatformDependent.java:88) [netty-common-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.buffer.UnpooledByteBufAllocator.<clinit>(UnpooledByteBufAllocator.java:37) [netty-buffer-4.1.97.Final.jar:4.1.97.Final]
+	at io.netty.buffer.Unpooled.<clinit>(Unpooled.java:75) [netty-buffer-4.1.97.Final.jar:4.1.97.Final]
+	at CatalogRoundTrip.main(CatalogRoundTrip.java:15) [CatalogRoundTrip.java:?]
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103) ~[?:?]
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580) ~[?:?]
+	at jdk.compiler@21.0.12.1/com.sun.tools.javac.launcher.Main.execute(Main.java:484) [jdk.compiler:?]
+	at jdk.compiler@21.0.12.1/com.sun.tools.javac.launcher.Main.run(Main.java:208) [jdk.compiler:?]
+	at jdk.compiler@21.0.12.1/com.sun.tools.javac.launcher.Main.main(Main.java:135) [jdk.compiler:?]
+[21dec.2026 15:54:58.945] [main/DEBUG] [io.netty.util.internal.PlatformDependent0/]: java.nio.DirectByteBuffer.<init>(long, {int,long}): unavailable
+[21dec.2026 15:54:58.945] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: sun.misc.Unsafe: available
+[21dec.2026 15:54:58.946] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: maxDirectMemory: 8589934592 bytes (maybe)
+[21dec.2026 15:54:58.946] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: -Dio.netty.tmpdir: /var/folders/rm/xj1f3jtj3vjfmz8vdcdqmjj80000gn/T (java.io.tmpdir)
+[21dec.2026 15:54:58.946] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: -Dio.netty.bitMode: 64 (sun.arch.data.model)
+[21dec.2026 15:54:58.946] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: Platform: MacOS
+[21dec.2026 15:54:58.946] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: -Dio.netty.maxDirectMemory: -1 bytes
+[21dec.2026 15:54:58.946] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: -Dio.netty.uninitializedArrayAllocationThreshold: -1
+[21dec.2026 15:54:58.947] [main/DEBUG] [io.netty.util.internal.CleanerJava9/]: java.nio.ByteBuffer.cleaner(): available
+[21dec.2026 15:54:58.947] [main/DEBUG] [io.netty.util.internal.PlatformDependent/]: -Dio.netty.noPreferDirect: false
+[21dec.2026 15:54:58.950] [main/DEBUG] [io.netty.buffer.AbstractByteBuf/]: -Dio.netty.buffer.checkAccessible: true
+[21dec.2026 15:54:58.951] [main/DEBUG] [io.netty.buffer.AbstractByteBuf/]: -Dio.netty.buffer.checkBounds: true
+[21dec.2026 15:54:58.951] [main/DEBUG] [io.netty.util.ResourceLeakDetectorFactory/]: Loaded default ResourceLeakDetector: io.netty.util.ResourceLeakDetector@b25b095

@@ -34,7 +34,7 @@ public final class DrmSignal {
         if (delta > Math.max(3, tx.getBandwidthKhz() / 2 + 2)) return -100;
         boolean connected = tx.hasAntennaConnected();
         BlockPos antennaPos = connected ? tx.getAntennaPos() : tx.getBlockPos();
-        Vec3 source = Vec3.atCenterOf(antennaPos);
+        Vec3 source = MovingRadioPositions.world(level, antennaPos);
         Vec3 target = MovingRadioPositions.world(level, receiver);
         Paths paths = paths(source, target, tx.getFrequencyKhz(), tx.getPowerW(), connected, isNight(level),
                 Config.getKilometersPerBlock());
@@ -50,7 +50,7 @@ public final class DrmSignal {
         if (underwater) adjustment -= band(tx.getFrequencyKhz()).equals("SW") ? 23 : 12;
         if (ground > sky) {
             double snr = (ground + adjustment - SignalMath.calculateNoiseFloorDbuv(target)) * 0.48;
-            ground -= TerrainSurvey.lossDb(level, MovingRadioPositions.world(level, antennaPos), target,
+            ground -= TerrainSurvey.lossDb(level, source, target,
                     tx.getFrequencyKhz(), snr);
         }
         return Math.max(ground, sky) + adjustment;

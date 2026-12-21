@@ -37,7 +37,7 @@ public final class MeteorScatter {
                                 int tunedFrequencyKhz, double ordinaryDbuv, boolean underwater) {
         if (Math.abs(transmitter.getFrequencyKhz() - tunedFrequencyKhz) <= 30)
             ordinaryDbuv = PropagationEffects.fm(level, transmitter.getBlockPos(), receiver,
-                    transmitter.getFrequencyKhz(), ordinaryDbuv, underwater);
+                    transmitter.getFrequencyKhz(), transmitter.getPowerW(), ordinaryDbuv, underwater);
         if (!(level instanceof ServerLevel server) || !isNight(server) || ordinaryDbuv >= 5.0
                 || Math.abs(transmitter.getFrequencyKhz() - tunedFrequencyKhz) > 30) return ordinaryDbuv;
         double distance = Vec3.atCenterOf(transmitter.getBlockPos()).distanceTo(receiver);
@@ -55,6 +55,7 @@ public final class MeteorScatter {
                     + receiver.x * 0.011 + receiver.z * 0.017 + Math.floorMod(burst.seed(), 100_000L);
             double wobble = 0.5 + Math.sin(phase) * 0.29 + Math.sin(phase * 2.71) * 0.17;
             double scattered = Math.max(0.0, Math.min(25.0, wobble * 25.0 * fade))
+                    + Math.min(0, SignalMath.powerGainDb(transmitter.getPowerW(), 5_000))
                     - (underwater ? 12.0 : 0.0) + transmitter.antennaGainToward(receiver);
             return Math.max(ordinaryDbuv, scattered);
         }

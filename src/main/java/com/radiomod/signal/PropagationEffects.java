@@ -100,17 +100,17 @@ public final class PropagationEffects {
         };
     }
 
-    public static double fm(Level level, BlockPos transmitter, Vec3 receiver, int frequencyKhz,
+    public static double fm(Level level, BlockPos transmitter, Vec3 receiver, int frequencyKhz, int powerW,
                             double ordinary, boolean underwater) {
-        return apply(level, transmitter, receiver, frequencyKhz, ordinary, false, underwater);
+        return apply(level, transmitter, receiver, frequencyKhz, powerW, ordinary, false, underwater);
     }
 
-    public static double dab(Level level, BlockPos transmitter, Vec3 receiver, int frequencyKhz,
+    public static double dab(Level level, BlockPos transmitter, Vec3 receiver, int frequencyKhz, int powerW,
                              double ordinary, boolean underwater) {
-        return apply(level, transmitter, receiver, frequencyKhz, ordinary, true, underwater);
+        return apply(level, transmitter, receiver, frequencyKhz, powerW, ordinary, true, underwater);
     }
 
-    private static double apply(Level level, BlockPos transmitter, Vec3 receiver, int frequencyKhz,
+    private static double apply(Level level, BlockPos transmitter, Vec3 receiver, int frequencyKhz, int powerW,
                                 double ordinary, boolean digital, boolean underwater) {
         if (!(level instanceof ServerLevel server)) return ordinary;
         if (!server.dimensionType().hasSkyLight() && !forced(server, Kind.SPORADIC)
@@ -119,6 +119,7 @@ public final class PropagationEffects {
         double km = Math.hypot(dx, dz) * Config.getKilometersPerBlock();
         long now = System.currentTimeMillis();
         double result = ordinary;
+        double scatterPower = Math.min(0, SignalMath.powerGainDb(powerW, 5_000));
         if (!digital && km >= 600 && km <= 1200
                 && (forced(server, Kind.SPORADIC) || sporadicAllowed(server))) {
             Opening opening = sporadic(server, now);
@@ -127,7 +128,7 @@ public final class PropagationEffects {
                 double fade = Math.clamp(edge, 0, 1);
                 double peak = opening.rare() ? 40.0 : 20.0 + opening.muf() / 108.0 * 5.0;
                 double variation = 0.12 + 0.88 * driftingNoise(server, transmitter, receiver, now, SPORADIC_FADE_MS);
-                result = Math.max(result, peak * fade * variation - (underwater ? 12 : 0));
+                result = Math.max(result, peak * fade * variation + scatterPower - (underwater ? 12 : 0));
             }
         }
         if (sunny(server) && km <= 200) {
@@ -138,7 +139,8 @@ public final class PropagationEffects {
             double lift = state.strength() * (digital ? 0.75 : 1.0) * reach * dawn;
             result = Math.max(result, ordinary + lift);
             if (state.duct() && km >= 25)
-                result = Math.max(result, (8 + state.strength() * 1.8) * reach * dawn - (underwater ? digital ? 20 : 12 : 0));
+                result = Math.max(result, (8 + state.strength() * 1.8) * reach * dawn
+                        + scatterPower - (underwater ? digital ? 20 : 12 : 0));
         }
         if (km >= 100 && km <= 900
                 && (forced(server, Kind.AURORA) || auroraAllowed(server, receiver))) {
@@ -146,7 +148,7 @@ public final class PropagationEffects {
             if (opening.active()) {
                 double fade = Math.clamp(Math.min((km - 100) / 100, (900 - km) / 150), 0, 1);
                 double peak = (digital ? 5.0 : 8.0) * opening.muf() / 10.0;
-                result = Math.max(result, peak * fade * driftingNoise(server, transmitter, receiver, now, AURORA_FADE_MS)
+                result = Math.max(result, peak * fade * driftingNoise(server, transmitter, receiver, now, AURORA_FADE_MS) + scatterPower
                         - (underwater ? digital ? 20 : 12 : 0));
             }
         }

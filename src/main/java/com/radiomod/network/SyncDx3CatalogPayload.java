@@ -63,7 +63,7 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
             if (logoFormat > 2) throw new IllegalArgumentException("Invalid DX3 logo format");
             if (logoFormat != 0) {
                 logo = new int[logoFormat == 1 ? LOGO_PIXELS : DETAILED_LOGO_PIXELS];
-                for (int pixel = 0; pixel < LOGO_PIXELS; pixel++) {
+                for (int pixel = 0; pixel < logo.length; pixel++) {
                     logo[pixel] = buffer.readInt();
                 }
             }

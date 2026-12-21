@@ -41,8 +41,10 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
     private final Player owner;
     @Override public BlockPos transmitterPos() { return blockEntity == null ? null : blockEntity.getBlockPos(); }
     private final DataSlot presetMaskSlot;
-    private final DataSlot frequencyKhzSlot;
-    private final DataSlot powerWSlot;
+    private final DataSlot frequencyKhzLow;
+    private final DataSlot frequencyKhzHigh;
+    private final DataSlot powerWLow;
+    private final DataSlot powerWHigh;
     private final DataSlot antennaConnectedSlot;
     private final DataSlot rdsEnabledSlot;
     private final DataSlot rdsMaskLowSlot;
@@ -83,8 +85,10 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         presetMaskSlot.set(TransmitterPresets.occupiedMask(owner, "fm"));
         syncPresetLabels();
 
-        frequencyKhzSlot = addDataSlot(DataSlot.standalone());
-        powerWSlot = addDataSlot(DataSlot.standalone());
+        frequencyKhzLow = addDataSlot(DataSlot.standalone());
+        frequencyKhzHigh = addDataSlot(DataSlot.standalone());
+        powerWLow = addDataSlot(DataSlot.standalone());
+        powerWHigh = addDataSlot(DataSlot.standalone());
         antennaConnectedSlot = addDataSlot(DataSlot.standalone());
         rdsEnabledSlot = addDataSlot(DataSlot.standalone());
         rdsMaskLowSlot = addDataSlot(DataSlot.standalone());
@@ -99,8 +103,7 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         streamUrlSlots = addCharSlots(STREAM_URL_MAX);
 
         if (blockEntity != null) {
-            frequencyKhzSlot.set(blockEntity.getFrequencyKhz());
-            powerWSlot.set(blockEntity.getPowerW());
+            syncTuning();
             antennaConnectedSlot.set(blockEntity.hasAntennaConnected() ? 1 : 0);
             rdsEnabledSlot.set(blockEntity.isRdsEnabled() ? 1 : 0);
             rdsMaskLowSlot.set(blockEntity.getRdsMaskLow());
@@ -186,7 +189,16 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
     }
 
     public static int encodeSetPowerButtonId(int powerW) {
-        return BUTTON_SET_POWER_BASE + powerW;
+        return BUTTON_SET_POWER_BASE + SignalMath.clampPowerW(powerW);
+    }
+
+    private void syncTuning() {
+        int frequency = SignalMath.clampFmFrequencyKhz(blockEntity.getFrequencyKhz());
+        int power = SignalMath.clampPowerW(blockEntity.getPowerW());
+        frequencyKhzLow.set(frequency & 0xFFFF);
+        frequencyKhzHigh.set(frequency >>> 16);
+        powerWLow.set(power & 0xFFFF);
+        powerWHigh.set(power >>> 16);
     }
 
     @Override
@@ -195,8 +207,7 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         syncPresetLabels();
         if (blockEntity != null) {
             plusConfig.set(blockEntity.fmPlus.save().toString());
-            frequencyKhzSlot.set(SignalMath.clampFmFrequencyKhz(blockEntity.getFrequencyKhz()));
-            powerWSlot.set(SignalMath.clampPowerW(blockEntity.getPowerW()));
+            syncTuning();
             antennaConnectedSlot.set(blockEntity.hasAntennaConnected() ? 1 : 0);
             rdsEnabledSlot.set(blockEntity.isRdsEnabled() ? 1 : 0);
             rdsMaskLowSlot.set(blockEntity.getRdsMaskLow());
@@ -214,7 +225,7 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
     }
 
     public int getFrequencyKhz() {
-        return frequencyKhzSlot.get();
+        return (frequencyKhzHigh.get() << 16) | (frequencyKhzLow.get() & 0xFFFF);
     }
 
     public boolean hasPreset(int slot) {
@@ -232,7 +243,7 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
     }
 
     public int getPowerW() {
-        return powerWSlot.get();
+        return (powerWHigh.get() << 16) | (powerWLow.get() & 0xFFFF);
     }
 
     public boolean hasAntennaConnected() {

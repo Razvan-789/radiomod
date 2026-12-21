@@ -227,6 +227,7 @@ public final class DabArtwork {
             return decode.progress = -1;
         }
         var libraryArt = coverArt ? com.radiomod.server.AudioLibraryMedia.nowPlayingArtwork(service.streamUrl()) : null;
+        boolean playlist = libraryArt != null && com.radiomod.server.AudioLibraryMedia.isPlaylist(service.streamUrl());
         String dls = coverArt ? Dx3Catalog.limit(DabDlsResolver.text(service).strip(), 256) : "";
         int loop = switch (service.padKbps()) {
             case 24 -> 200;
@@ -245,7 +246,7 @@ public final class DabArtwork {
         }
         if (decode.complete && cache.get(station) != null) return decode.progress = -1;
         var asset = DabArtworkAssets.slideshow(assetKey, service.motUrl(), dls, service.label(), logoUrl,
-                service.hdMot(), coverArt, libraryArt);
+                service.hdMot(), coverArt, libraryArt, playlist);
         long elapsed = tick - decode.start;
         if (elapsed < 0) return decode.progress = 0;
         if (elapsed < loop) return decode.progress = (int) (100 * elapsed / loop);

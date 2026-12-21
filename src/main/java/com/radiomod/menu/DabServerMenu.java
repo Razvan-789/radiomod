@@ -10,7 +10,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -23,9 +25,15 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 public class DabServerMenu extends AbstractContainerMenu {
+    private record ServerLocation(ResourceKey<Level> dimension, BlockPos pos) {}
+    private record MuxCopy(ServerLocation source, DabEnsembleDefinition mux) {}
+    private record StationCopy(ServerLocation source, UUID muxId, DabStationDefinition station) {}
+    private static final WeakHashMap<ServerPlayer, MuxCopy> MUX_CLIPBOARD = new WeakHashMap<>();
+    private static final WeakHashMap<ServerPlayer, StationCopy> STATION_CLIPBOARD = new WeakHashMap<>();
     public static final int MODE_ENSEMBLES = 0;
     public static final int MODE_STATIONS = 1;
     public static final int MODE_STATION_DETAIL = 2;
@@ -351,6 +359,12 @@ public class DabServerMenu extends AbstractContainerMenu {
             return;
         }
         int ensembleIndex = selectedEnsembleSlot.get();
+        if (action.equals("copy_mux") || action.equals("paste_mux")
+                || action.equals("copy_station") || action.equals("paste_station")) {
+            copyAction(action, ensembleIndex, selectedStationSlot.get());
+            return;
+        }
+        if (action.equals("copy_station_form") && !canCopy()) return;
         if (action.equals("set_mux_encoding") || action.equals("set_service_encoding")) {
             boolean saved = false;
             try {
@@ -441,7 +455,7 @@ public class DabServerMenu extends AbstractContainerMenu {
                 broadcastChanges();
                 return;
             }
-            case "save_station_form" -> {
+            case "save_station_form", "copy_station_form" -> {
                 String[] parts = value.split("\u001F", -1);
                 if (parts.length >= 8) {
                     sid = parts[0];
@@ -467,6 +481,10 @@ public class DabServerMenu extends AbstractContainerMenu {
                 if (saved) rememberStation(ensembleIndex, stationIndex);
                 stationSaveRevisionSlot.set(stationSaveRevisionSlot.get() + 1);
                 statusMessage = saved ? "Saved station profile" : "MUX full or invalid bitrate/PTY";
+                if (saved && action.equals("copy_station_form")) {
+                    copyAction("copy_station", ensembleIndex, stationIndex);
+                    return;
+                }
                 syncData();
                 broadcastChanges();
                 return;
@@ -481,6 +499,51 @@ public class DabServerMenu extends AbstractContainerMenu {
             rememberStation(ensembleIndex, stationIndex);
         statusMessage = saved ? "Updated " + action : "MUX full or invalid bitrate/PTY";
         syncData();
+        broadcastChanges();
+    }
+
+    private boolean canCopy() {
+        return owner instanceof ServerPlayer player && !blockEntity.isRemoved()
+                && blockEntity.getLevel() == player.level()
+                && player.position().distanceToSqr(Vec3.atCenterOf(blockEntity.getBlockPos())) <= 64
+                && player.mayInteract(player.level(), blockEntity.getBlockPos());
+    }
+
+    private void copyAction(String action, int mux, int station) {
+        if (!(owner instanceof ServerPlayer player) || !canCopy()) return;
+        boolean validMux = mux >= 0 && mux < blockEntity.getEnsembleCount();
+        var location = new ServerLocation(player.level().dimension(), blockEntity.getBlockPos());
+        switch (action) {
+            case "copy_mux" -> {
+                if (getMode() != MODE_ENSEMBLES || !validMux) return;
+                MUX_CLIPBOARD.put(player, new MuxCopy(location, blockEntity.snapshotEnsemble(mux)));
+                statusMessage = "MUX copied. Open another DAB Server to paste.";
+            }
+            case "paste_mux" -> {
+                if (getMode() != MODE_ENSEMBLES) return;
+                var copy = MUX_CLIPBOARD.get(player);
+                statusMessage = copy == null ? "Copy a MUX first" : copy.source().equals(location)
+                        ? "Open another DAB Server to paste the MUX" : blockEntity.pasteEnsemble(copy.mux());
+                if (statusMessage.equals("MUX pasted")) selectedEnsembleSlot.set(blockEntity.getEnsembleCount() - 1);
+            }
+            case "copy_station" -> {
+                if (getMode() != MODE_STATION_DETAIL || !validMux || station < 0
+                        || station >= blockEntity.getStationCount(mux)) return;
+                STATION_CLIPBOARD.put(player, new StationCopy(location,
+                        blockEntity.getEnsemble(mux).id(), blockEntity.snapshotStation(mux, station)));
+                statusMessage = "Station copied. Open another MUX to paste.";
+            }
+            case "paste_station" -> {
+                if (getMode() != MODE_STATIONS || !validMux) return;
+                var copy = STATION_CLIPBOARD.get(player);
+                statusMessage = copy == null ? "Copy a station first" : !copy.source().equals(location)
+                        ? "Open a MUX on the station's original server"
+                        : copy.muxId().equals(blockEntity.getEnsemble(mux).id())
+                                ? "Open a different MUX to paste the station" : blockEntity.pasteStation(mux, copy.station());
+            }
+            default -> { return; }
+        }
+        player.displayClientMessage(net.minecraft.network.chat.Component.literal(statusMessage), true);
         broadcastChanges();
     }
 

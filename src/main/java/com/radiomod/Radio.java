@@ -603,7 +603,7 @@ public class Radio {
     }
 
     private void registerPayloadHandlers(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("11");
+        PayloadRegistrar registrar = event.registrar("12");
         registrar.playToClient(SyncLinkLinesPayload.TYPE, SyncLinkLinesPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.radiomod.client.LinkLineRenderer.receive(payload)));

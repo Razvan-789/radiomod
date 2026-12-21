@@ -78,7 +78,7 @@ public final class AudioLibraryMedia {
 
     static void clear() { METADATA.clear(); }
 
-    static boolean isPlaylist(String source) {
+    public static boolean isPlaylist(String source) {
         Path audio = ServerAudioProxy.resolveUploadedAudio(source);
         return audio != null && isPlaylist(audio);
     }
@@ -94,7 +94,10 @@ public final class AudioLibraryMedia {
 
     public static String nowPlaying(String source) {
         Track track = currentTrack(source);
-        return track == null ? "" : track.text();
+        if (track == null) return "";
+        Artwork imported = track.artwork();
+        if (imported == null || !isPlaylist(source)) return track.text();
+        return com.radiomod.signal.DabArtworkAssets.playlistText(imported, track.text());
     }
 
     public static Artwork nowPlayingArtwork(String source) {

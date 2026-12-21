@@ -36,6 +36,8 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     private static final int BUTTON_SET_POWER_BASE = 2_000_000;
     private static final int LEGACY_ENSEMBLE_ID_BASE = 3_000_000;
     private static final int BUTTON_SET_TII_BASE = 4_000_000;
+    public static final int BUTTON_SET_PROTECTION_BASE = 5_000_000;
+    public static final int BUTTON_SET_CODEC_BASE = 5_000_100;
     private static final int ENSEMBLE_NAME_MAX_LENGTH = 32;
     private static final int SERVER_LABEL_MAX_LENGTH = 40;
     private static final int PRESET_LABEL_MAX = 52;
@@ -49,8 +51,10 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     private final DataSlot presetMaskSlot;
     private final DataSlot[] presetLabelLengths = new DataSlot[TransmitterPresets.SLOT_COUNT];
     private final DataSlot[][] presetLabelChars = new DataSlot[TransmitterPresets.SLOT_COUNT][PRESET_LABEL_MAX];
-    private final DataSlot frequencyKhzSlot;
-    private final DataSlot powerWSlot;
+    private final DataSlot frequencyKhzLow;
+    private final DataSlot frequencyKhzHigh;
+    private final DataSlot powerWLow;
+    private final DataSlot powerWHigh;
     private final DataSlot antennaConnectedSlot;
     private final DataSlot errorCorrectionSlot;
     private final DataSlot ensembleIdSlot;
@@ -83,8 +87,10 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
         }
         syncPresetLabels();
 
-        frequencyKhzSlot = addDataSlot(DataSlot.standalone());
-        powerWSlot = addDataSlot(DataSlot.standalone());
+        frequencyKhzLow = addDataSlot(DataSlot.standalone());
+        frequencyKhzHigh = addDataSlot(DataSlot.standalone());
+        powerWLow = addDataSlot(DataSlot.standalone());
+        powerWHigh = addDataSlot(DataSlot.standalone());
         antennaConnectedSlot = addDataSlot(DataSlot.standalone());
         errorCorrectionSlot = addDataSlot(DataSlot.standalone());
         ensembleIdSlot = addDataSlot(DataSlot.standalone());
@@ -107,8 +113,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
         }
 
         if (blockEntity != null) {
-            frequencyKhzSlot.set(blockEntity.getFrequencyKhz());
-            powerWSlot.set(blockEntity.getPowerW());
+            syncTuning();
             antennaConnectedSlot.set(blockEntity.hasAntennaConnected() ? 1 : 0);
             errorCorrectionSlot.set(blockEntity.getErrorCorrection().ordinal());
             ensembleIdSlot.set(blockEntity.getEnsembleId());
@@ -145,6 +150,21 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
             return true;
         }
 
+        if (id >= BUTTON_SET_CODEC_BASE && id < BUTTON_SET_CODEC_BASE + DabVersion.values().length) {
+            blockEntity.setDabVersion(DabVersion.values()[id - BUTTON_SET_CODEC_BASE]);
+            broadcastChanges();
+            return true;
+        }
+        if (id >= BUTTON_SET_PROTECTION_BASE && id < BUTTON_SET_PROTECTION_BASE + DabErrorCorrection.values().length) {
+            var protection = DabErrorCorrection.values()[id - BUTTON_SET_PROTECTION_BASE];
+            blockEntity.setErrorCorrection(protection);
+            if (blockEntity.getErrorCorrection() != protection) {
+                player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "This protection setting exceeds the linked MUX capacity."), true);
+            }
+            broadcastChanges();
+            return true;
+        }
         if (id >= BUTTON_SET_TII_BASE) {
             int code = id - BUTTON_SET_TII_BASE;
             if (code <= 0xFFFF) {
@@ -209,13 +229,21 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
         return true;
     }
 
+    private void syncTuning() {
+        int frequency = SignalMath.clampFrequencyKhz(blockEntity.getFrequencyKhz());
+        int power = SignalMath.clampPowerW(blockEntity.getPowerW());
+        frequencyKhzLow.set(frequency & 0xFFFF);
+        frequencyKhzHigh.set(frequency >>> 16);
+        powerWLow.set(power & 0xFFFF);
+        powerWHigh.set(power >>> 16);
+    }
+
     @Override
     public void broadcastChanges() {
         presetMaskSlot.set(TransmitterPresets.occupiedMask(owner, "dab"));
         syncPresetLabels();
         if (blockEntity != null) {
-            frequencyKhzSlot.set(SignalMath.clampFrequencyKhz(blockEntity.getFrequencyKhz()));
-            powerWSlot.set(SignalMath.clampPowerW(blockEntity.getPowerW()));
+            syncTuning();
             antennaConnectedSlot.set(blockEntity.hasAntennaConnected() ? 1 : 0);
             errorCorrectionSlot.set(blockEntity.getErrorCorrection().ordinal());
             ensembleIdSlot.set(blockEntity.getEnsembleId());
@@ -237,7 +265,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     }
 
     public static int encodeSetPowerButtonId(int powerW) {
-        return BUTTON_SET_POWER_BASE + powerW;
+        return BUTTON_SET_POWER_BASE + SignalMath.clampPowerW(powerW);
     }
 
 
@@ -261,7 +289,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     }
 
     public int getFrequencyKhz() {
-        return frequencyKhzSlot.get();
+        return (frequencyKhzHigh.get() << 16) | (frequencyKhzLow.get() & 0xFFFF);
     }
 
     public boolean hasPreset(int slot) {
@@ -291,7 +319,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     }
 
     public int getPowerW() {
-        return powerWSlot.get();
+        return (powerWHigh.get() << 16) | (powerWLow.get() & 0xFFFF);
     }
 
     public boolean hasAntennaConnected() {

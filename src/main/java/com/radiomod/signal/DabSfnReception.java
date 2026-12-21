@@ -63,20 +63,20 @@ public final class DabSfnReception {
             int frequency = transmitter.getFrequencyKhz();
             int receiveFrequency = receiverFrequencyKhz > 0 ? receiverFrequencyKhz : frequency;
             boolean connected = transmitter.hasAntennaConnected();
+            Vec3 source = MovingRadioPositions.world(level, connected ? transmitter.getAntennaPos() : pos);
             double signal = SignalMath.calculateDabSignalDbuv(transmitter.getPowerW(), frequency,
                     receiveFrequency, connected, transmitter.isDirectionalEnabled(),
-                    transmitter.getDirectionDegrees(), Vec3.atCenterOf(pos), receiver, overhead, underwater)
+                    transmitter.getDirectionDegrees(), source, receiver, overhead, underwater)
                     + transmitter.antennaGainToward(receiver);
             double receiveGain = 0;
             if (receiverBlockPos != null) {
                 receiveGain = SignalMath.linkedAntennaGainDb(level, receiverAntennaPos,
-                        receiverBlockPos, Vec3.atCenterOf(pos));
+                        receiverBlockPos, source);
             }
-            BlockPos antenna = connected ? transmitter.getAntennaPos() : pos;
-            signal -= TerrainSurvey.lossDb(level, MovingRadioPositions.world(level, antenna), receiver,
+            signal -= TerrainSurvey.lossDb(level, source, receiver,
                     frequency, SignalMath.calculateDabSnrDb(signal + receiveGain, noise));
             if (Math.abs(frequency - receiveFrequency) < 800)
-                signal = PropagationEffects.dab(level, pos, receiver, frequency, signal, underwater);
+                signal = PropagationEffects.dab(level, pos, receiver, frequency, transmitter.getPowerW(), signal, underwater);
             signal += receiveGain;
             String key = frequency + ":" + ensemble.id();
             if (ensemble.stations().stream().anyMatch(station -> station.version() == null))

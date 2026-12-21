@@ -55,6 +55,54 @@ public class DabServerBlockEntity extends BlockEntity {
         return ensembles.size();
     }
 
+    public DabEnsembleDefinition snapshotEnsemble(int index) {
+        var source = ensembles.get(index);
+        var copy = new DabEnsembleDefinition(source.name());
+        copy.ensembleId = source.ensembleId;
+        copy.spiRate = source.spiRate;
+        copy.spiProtection = source.spiProtection;
+        DabVersion version = defaultVersion(index);
+        DabErrorCorrection protection = getMuxErrorCorrection(index);
+        for (var station : source.stations()) copy.stations().add(station.copy(version, protection));
+        return copy;
+    }
+
+    public DabStationDefinition snapshotStation(int mux, int station) {
+        return ensembles.get(mux).stations().get(station).copy(defaultVersion(mux), getMuxErrorCorrection(mux));
+    }
+
+    public String pasteEnsemble(DabEnsembleDefinition snapshot) {
+        if (ensembles.size() >= MAX_ENSEMBLES) return "Destination server has reached the MUX limit";
+        if (snapshot.capacityUnits(DabErrorCorrection.EEP_3A) > MUX_CAPACITY_UNITS) return "The copied MUX exceeds capacity";
+        String base = snapshot.name();
+        String name = base;
+        for (int number = 2; findEnsembleIndexByName(name) >= 0; number++) {
+            String suffix = " (" + number + ")";
+            name = base.substring(0, Math.min(base.length(), 32 - suffix.length())) + suffix;
+        }
+        var copy = new DabEnsembleDefinition(name);
+        copy.ensembleId = snapshot.ensembleId;
+        copy.spiRate = snapshot.spiRate;
+        copy.spiProtection = snapshot.spiProtection;
+        for (var station : snapshot.stations())
+            copy.stations().add(station.copy(DabVersion.DAB_PLUS, DabErrorCorrection.EEP_3A));
+        ensembles.add(copy);
+        setChanged();
+        return "MUX pasted";
+    }
+
+    public String pasteStation(int mux, DabStationDefinition snapshot) {
+        var destination = ensembles.get(mux);
+        if (destination.stations().size() >= MAX_STATIONS_PER_ENSEMBLE) return "Destination MUX has reached the station limit";
+        if (destination.stations().stream().anyMatch(station -> station.sid().equalsIgnoreCase(snapshot.sid())))
+            return "Destination MUX already has SID " + snapshot.sid();
+        if (muxUnits(mux) + units(mux, snapshot, snapshot.bitrateKbps()) > MUX_CAPACITY_UNITS)
+            return "Destination MUX has insufficient capacity";
+        destination.stations().add(snapshot.copy(DabVersion.DAB_PLUS, DabErrorCorrection.EEP_3A));
+        setChanged();
+        return "Station pasted";
+    }
+
     public void addEnsemble() {
         if (ensembles.size() >= MAX_ENSEMBLES) {
             return;
@@ -655,6 +703,13 @@ public class DabServerBlockEntity extends BlockEntity {
             boolean dlsPlus, DabVersion version, DabErrorCorrection protection,
             int padKbps, String logoUrl, boolean hdMot, boolean coverArt, boolean motDisabled, String motLogoUrl
     ) {
+        private DabStationDefinition copy(DabVersion fallbackVersion, DabErrorCorrection fallbackProtection) {
+            return new DabStationDefinition(sid, label, dlsText, dlsUrlMode, dlsUrl, motUrl,
+                    motPng == null ? new byte[0] : motPng.clone(), streamUrl, bitrateKbps, pty, lic, dlsPlus,
+                    version == null ? fallbackVersion : version, protection == null ? fallbackProtection : protection,
+                    padKbps, logoUrl, hdMot, coverArt, motDisabled, motLogoUrl);
+        }
+
         public DabVersion version(DabTransmitterBlockEntity tx) { return version == null ? tx.getDabVersion() : version; }
         public DabErrorCorrection protection(DabTransmitterBlockEntity tx) { return protection == null ? tx.getErrorCorrection() : protection; }
         public int effectivePadKbps() {

@@ -24,6 +24,7 @@ public final class SignalMath {
     private static final double OVERHEAD_BLOCK_ATTENUATION_DB = 1.25;
     private static final double MAX_OVERHEAD_ATTENUATION_DB = 30.0;
     private static final double CENTER_SIGNAL_DBUV = 98.0;
+    private static final int CENTER_REFERENCE_POWER_W = 5_000;
     private static final double FM_UNDERWATER_LOSS_DB = 12.0;
     private static final double DAB_UNDERWATER_LOSS_DB = 20.0;
     private static final double DAB_RADIUS_FACTOR = 0.78;
@@ -164,6 +165,10 @@ public final class SignalMath {
         double detunePenaltyDb = calculateDetunePenaltyDb(Math.abs(transmitterFrequencyKhz - radioFrequencyKhz));
         double radiusBlocks = calculateRadiusBlocks(powerW, hasAntenna, transmitterPosition.y, radioPosition.y);
         double distanceSignalDbuv = calculateDistanceSignalDbuv(distanceBlocks, radiusBlocks);
+        // The range curve already accounts for power farther out. Scale the near-field level
+        // as well so low-power stations do not start at the same strength as high-power ones.
+        double nearFieldWeight = 1.0 - Math.clamp(distanceBlocks / radiusBlocks, 0.0, 1.0);
+        distanceSignalDbuv += nearFieldWeight * powerGainDb(powerW, CENTER_REFERENCE_POWER_W);
         distanceSignalDbuv += calculateWeakSignalInstabilityDb(distanceSignalDbuv, radioPosition);
 
         double directionalityPenaltyDb = calculateDirectionalityPenaltyDb(
@@ -174,6 +179,10 @@ public final class SignalMath {
         );
         double overheadPenaltyDb = Math.min(MAX_OVERHEAD_ATTENUATION_DB, Math.max(0, overheadBlockCount) * OVERHEAD_BLOCK_ATTENUATION_DB);
         return distanceSignalDbuv - detunePenaltyDb - directionalityPenaltyDb - overheadPenaltyDb;
+    }
+
+    static double powerGainDb(int powerW, int referenceW) {
+        return 10.0 * Math.log10(clampPowerW(powerW) / (double) referenceW);
     }
 
     public static int countOverheadBlocks(Level level, Vec3 receiverPosition) {

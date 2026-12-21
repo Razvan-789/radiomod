@@ -4,6 +4,9 @@ import com.radiomod.menu.DabServerMenu;
 import com.radiomod.network.SetDabServerConfigPayload;
 import com.radiomod.signal.DabErrorCorrection;
 import com.radiomod.signal.DabVersion;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -27,6 +30,7 @@ public final class DabEncodingScreen extends Screen {
     private String ensembleId;
     private Integer pendingResult;
     private boolean saveFailed;
+    private final DashboardControls.Dropdown dropdown = new DashboardControls.Dropdown();
 
     DabEncodingScreen(Screen parent, DabServerMenu menu, boolean station) {
         super(Component.literal(station ? "Service encoding and artwork" : "MUX setup"));
@@ -43,28 +47,49 @@ public final class DabEncodingScreen extends Screen {
     }
 
     @Override protected void init() {
+        dropdown.close();
         int spacing = Math.clamp((height - 92) / 7, 20, 24);
         panelHeight = station ? 70 + 7 * spacing : 157;
         panelX = (width - PANEL_WIDTH) / 2;
         panelY = (height - panelHeight) / 2;
         int x = panelX + 12, y = panelY + 28;
         if (station) {
-            button(x, y, codec(), b -> {
-                version = (version + 1) % DabVersion.values().length;
-                b.setMessage(Component.literal(codec()));
-            });
+            button(x, y, 240, codec(), "Choose the service format. Some older receivers only support DAB.", b ->
+                    dropdown.toggle(b, List.of(
+                            new DashboardControls.Choice("DAB", "Original DAB service using the MP2 bitrate model."),
+                            new DashboardControls.Choice("DAB+", "Newer DAB service using the Opus bitrate model.")),
+                            version, width, height, index -> {
+                                version = index;
+                                b.setMessage(Component.literal(codec()));
+                            }));
         }
-        button(x, station ? y + spacing : y, protection(), b -> {
-            correction = (correction + 1) % DabErrorCorrection.values().length;
-            b.setMessage(Component.literal(protection()));
-        });
-        button(x, y + (station ? 2 * spacing : 24), rateLabel(), b -> {
-            int[] options = station ? PAD_RATES : SPI_RATES;
-            int index = 0;
-            while (index < options.length - 1 && options[index] != rate) index++;
-            rate = options[(index + 1) % options.length];
-            b.setMessage(Component.literal(rateLabel()));
-        });
+        button(x, station ? y + spacing : y, 240, protection(),
+                "Stronger error correction helps weak-signal reception and uses more capacity.", b -> {
+                    var choices = Arrays.stream(DabErrorCorrection.values()).map(option -> new DashboardControls.Choice(
+                            option.getLabel(), "Starts showing errors around " + (int) option.getThresholdSnrDb() + " dB SNR.")).toList();
+                    dropdown.toggle(b, choices, correction, width, height, index -> {
+                        correction = index;
+                        b.setMessage(Component.literal(protection()));
+                    });
+                });
+        button(x, y + (station ? 2 * spacing : 24), 240, rateLabel(),
+                station ? "Reserve part of the service bitrate for slideshow images."
+                        : "Set how much multiplex capacity is used for delivering station logos.", b -> {
+                    int[] options = station ? PAD_RATES : SPI_RATES;
+                    int current = 0;
+                    var choices = new ArrayList<DashboardControls.Choice>();
+                    for (int i = 0; i < options.length; i++) {
+                        int kbps = options[i];
+                        if (kbps == rate) current = i;
+                        choices.add(new DashboardControls.Choice(kbps == 0 ? "Off" : kbps + " kbps",
+                                station ? "More PAD delivers slides faster and leaves less bitrate for audio."
+                                        : "Higher SPI bitrate delivers station logos faster and uses more MUX capacity."));
+                    }
+                    dropdown.toggle(b, choices, current, width, height, index -> {
+                        rate = options[index];
+                        b.setMessage(Component.literal(rateLabel()));
+                    });
+                });
         if (station) {
             EditBox logo = new EditBox(font, x, y + 3 * spacing, 170, 20, Component.literal("SPI station logo URL"));
             logo.setMaxLength(256);
@@ -82,19 +107,30 @@ public final class DabEncodingScreen extends Screen {
             motLogo.setTooltip(Tooltip.create(Component.literal("Used on generated MOT cards. Leave empty to use the SPI logo.")));
             motLogoField = addRenderableWidget(motLogo);
             addLogoUpload(x + 176, y + 4 * spacing, true);
-            button(x, y + 5 * spacing, format(), b -> { flags ^= 1; b.setMessage(Component.literal(format())); });
-            Button sourceButton = addRenderableWidget(Button.builder(Component.literal(source()), b -> {
-                flags ^= 2;
-                b.setMessage(Component.literal(source()));
-            }).bounds(x, y + 6 * spacing, 156, 20).build());
+            button(x, y + 5 * spacing, 240, format(), "Choose the dimensions of images transmitted in the slideshow.", b ->
+                    dropdown.toggle(b, List.of(
+                            new DashboardControls.Choice("320 × 240", "Standard 4:3 slideshow resolution."),
+                            new DashboardControls.Choice("640 × 480", "Higher-detail 4:3 slideshow resolution.")),
+                            flags & 1, width, height, index -> {
+                                flags = (flags & ~1) | index;
+                                b.setMessage(Component.literal(format()));
+                            }));
+            Button sourceButton = button(x, y + 6 * spacing, 156, source(),
+                    "Choose a fixed image or a now-playing card generated from song metadata.", b ->
+                    dropdown.toggle(b, List.of(
+                            new DashboardControls.Choice("MOT image URL", "Broadcast the image configured in the station's MOT URL field."),
+                            new DashboardControls.Choice("Cover art from DLS", "Build a card from the song title, artist and artwork.")),
+                            (flags & 2) >>> 1, width, height, index -> {
+                                flags = (flags & ~2) | (index << 1);
+                                b.setMessage(Component.literal(source()));
+                            }));
             sourceButton.active = (flags & 4) == 0;
-            addRenderableWidget(Button.builder(Component.literal(motEnabledLabel()), b -> {
-                flags ^= 4;
-                sourceButton.active = (flags & 4) == 0;
-                b.setMessage(Component.literal(motEnabledLabel()));
-            }).bounds(x + 162, y + 6 * spacing, 78, 20)
-                    .tooltip(Tooltip.create(Component.literal("MOT Off gives the full service bitrate to audio.")))
-                    .build());
+            button(x + 162, y + 6 * spacing, 78, motEnabledLabel(),
+                    "Turn slideshow transmission off to return the PAD allocation to audio.", b -> {
+                        flags ^= 4;
+                        sourceButton.active = (flags & 4) == 0;
+                        b.setMessage(Component.literal(motEnabledLabel()));
+                    });
         }
         if (!station) {
             EditBox eid = new EditBox(font, x + 117, y + 52, 123, 20, Component.literal("Ensemble ID"));
@@ -110,18 +146,15 @@ public final class DabEncodingScreen extends Screen {
             addRenderableWidget(eid);
         }
         actionY = panelY + panelHeight - 29;
-        saveButton = addRenderableWidget(Button.builder(Component.literal("Save"), b -> save())
-                .bounds(x, actionY, 116, 20).build());
+        saveButton = button(x, actionY, 116, "Save", "Apply these encoding and artwork settings.", b -> save());
         saveButton.active = pendingResult == null && (station || ensembleId.length() == 4);
-        addRenderableWidget(Button.builder(Component.literal("Cancel"), b -> onClose())
-                .bounds(x + 124, actionY, 116, 20).build());
+        button(x + 124, actionY, 116, "Cancel", "Return without applying these changes.", b -> onClose());
     }
 
     private void addLogoUpload(int x, int y, boolean mot) {
-        addRenderableWidget(Button.builder(Component.literal("Upload"), button ->
+        button(x, y, 64, "Upload", "Choose a PNG or JPEG file to upload as a station logo.", button ->
                 com.radiomod.client.LocalAudioUpload.chooseLogo(this, menu.containerId,
-                        menu.getSelectedEnsembleIndex(), menu.getSelectedStationIndex(), menu.getStationSid(), mot))
-                .bounds(x, y, 64, 20).tooltip(Tooltip.create(Component.literal("Choose a local PNG or JPEG logo"))).build());
+                        menu.getSelectedEnsembleIndex(), menu.getSelectedStationIndex(), menu.getStationSid(), mot));
     }
 
     public static void receiveLogo(com.radiomod.network.DabLogoPayload.Result result) {
@@ -152,22 +185,20 @@ public final class DabEncodingScreen extends Screen {
         }
     }
 
-    private String codec() { return "Codec: " + DabVersion.values()[version].getLabel(); }
-    private String protection() { return "Protection: " + DabErrorCorrection.values()[correction].getLabel(); }
-    private String rateLabel() { return (station ? "Slideshow data (PAD): " : "SPI bitrate: ") + (rate == 0 ? "Off" : rate + " kbps"); }
-    private String format() { return (flags & 1) != 0 ? "MOT: HD 640 × 480" : "MOT: 320 × 240"; }
+    private String codec() { return "Codec: " + DabVersion.values()[version].getLabel() + " ▾"; }
+    private String protection() { return "Protection: " + DabErrorCorrection.values()[correction].getLabel() + " ▾"; }
+    private String rateLabel() { return (station ? "Slideshow data (PAD): " : "SPI bitrate: ") + (rate == 0 ? "Off" : rate + " kbps") + " ▾"; }
+    private String format() { return (flags & 1) != 0 ? "MOT: HD 640 × 480 ▾" : "MOT: 320 × 240 ▾"; }
     private String motEnabledLabel() { return (flags & 4) != 0 ? "MOT: Off" : "MOT: On"; }
-    private String source() { return (flags & 2) != 0 ? "Cover art from DLS" : "MOT image URL"; }
+    private String source() { return (flags & 2) != 0 ? "Cover art from DLS ▾" : "MOT image URL ▾"; }
 
-    private void button(int x, int y, String label, Button.OnPress action) {
-        addRenderableWidget(Button.builder(Component.literal(label), action).bounds(x, y, 240, 20).build());
+    private Button button(int x, int y, int w, String label, String help, Button.OnPress action) {
+        return addRenderableWidget(DashboardControls.button(Component.literal(label), action, x, y, w, 20, "", help));
     }
 
     @Override public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.fill(panelX, panelY, panelX + PANEL_WIDTH, panelY + panelHeight, 0xFF3B5569);
-        graphics.fill(panelX + 1, panelY + 1, panelX + PANEL_WIDTH - 1, panelY + panelHeight - 1, 0xFF0D1721);
-        graphics.fill(panelX + 1, panelY + 1, panelX + PANEL_WIDTH - 1, panelY + 22, 0xFF20374B);
+        DashboardControls.frame(graphics, panelX, panelY, PANEL_WIDTH, panelHeight);
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -179,6 +210,19 @@ public final class DabEncodingScreen extends Screen {
             graphics.drawCenteredString(font, "Invalid settings or MUX capacity exceeded",
                     width / 2, actionY - 11, 0xFFFF9999);
         }
+        dropdown.render(graphics, font, mouseX, mouseY);
+    }
+
+    @Override public boolean mouseClicked(double x, double y, int button) {
+        return dropdown.click(x, y, button) || super.mouseClicked(x, y, button);
+    }
+
+    @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
+        return dropdown.scroll(vertical) || super.mouseScrolled(x, y, horizontal, vertical);
+    }
+
+    @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
+        return dropdown.key(key) || super.keyPressed(key, scanCode, modifiers);
     }
 
     @Override public void onClose() { minecraft.setScreen(parent); }

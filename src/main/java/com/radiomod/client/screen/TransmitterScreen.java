@@ -1,19 +1,19 @@
 package com.radiomod.client.screen;
 
 import com.radiomod.menu.TransmitterMenu;
+import java.util.List;
 import com.radiomod.network.SetFmRdsConfigPayload;
 import com.radiomod.signal.DynamicRadioTextResolver;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
-public class TransmitterScreen extends AbstractContainerScreen<TransmitterMenu> {
+public class TransmitterScreen extends DashboardConfigScreen<TransmitterMenu> {
     private EditBox frequencyInput;
     private EditBox powerInput;
     private EditBox streamUrlInput;
@@ -36,83 +36,96 @@ public class TransmitterScreen extends AbstractContainerScreen<TransmitterMenu> 
         int top = topPos;
         int applyX = left + imageWidth - 68;
         int inputWidth = imageWidth - 228;
-        Button plusButton = addRenderableWidget(Button.builder(Component.literal("FM+ / eFM+"), b -> {
-            if (menu.fmPlus().enabled) {
-                saveStreamIfEdited();
-                minecraft.setScreen(new FmPlusScreen(this, menu));
-            }
-        }).bounds(left + imageWidth - 190, top + 34, 94, 18).build());
-        plusButton.setTooltip(Tooltip.create(Component.literal(menu.fmPlus().enabled
-                ? "Configure digital sidebands and audio services."
-                : "Install an FM+ or eFM+ upgrade by right-clicking this transmitter with the upgrade item.")));
-
-        addRenderableWidget(Button.builder(Component.literal("X"), button -> onClose())
-                .bounds(left + imageWidth - 29, top + 8, 18, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("PRESETS"), button -> openPresets())
-                .bounds(left + imageWidth - 131, top + 7, 96, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("SITE NAME"), button -> {
-                    saveStreamIfEdited();
-                    minecraft.setScreen(new SiteNameScreen(this, menu.containerId));
-                }).bounds(left + imageWidth - 232, top + 7, 96, 20).build());
-
-        addRenderableWidget(Button.builder(Component.literal("-10 kHz"), button -> sendButton(TransmitterMenu.BUTTON_FREQUENCY_DOWN))
-                .bounds(left + 16, top + 78, 64, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("+10 kHz"), button -> sendButton(TransmitterMenu.BUTTON_FREQUENCY_UP))
-                .bounds(left + 84, top + 78, 64, 20).build());
+        control(Component.literal("Close"), button -> onClose(), left + imageWidth - 29, top + 8,
+                18, 18, "", "Close the transmitter settings.").setMessage(Component.literal("×"));
+        control(Component.literal("Station ▾"), button -> openStationMenu(button),
+                left + imageWidth - 130, top + 7, 94, 20, "♫",
+                "Open station identification, presets, or digital broadcast settings.");
+        control(Component.literal("−10 kHz"), button -> sendButton(TransmitterMenu.BUTTON_FREQUENCY_DOWN),
+                left + 16, top + 78, 64, 20, "", "Lower the broadcast frequency by 10 kHz.");
+        control(Component.literal("+10 kHz"), button -> sendButton(TransmitterMenu.BUTTON_FREQUENCY_UP),
+                left + 84, top + 78, 64, 20, "", "Raise the broadcast frequency by 10 kHz.");
 
         frequencyInput = new EditBox(font, left + 152, top + 80, inputWidth, 16, Component.translatable("screen.radio.frequency_input"));
         frequencyInput.setFilter(this::isNumericInput);
         frequencyInput.setHint(Component.literal("kHz (65000–108000)"));
         frequencyInput.setValue(Integer.toString(menu.getFrequencyKhz()));
+        frequencyInput.setTooltip(Tooltip.create(Component.literal(
+                "Enter the frequency listeners should tune to, in kHz. For example, 101500 is 101.5 MHz.")));
         addRenderableWidget(frequencyInput);
-        addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyFrequencyInput())
-                .bounds(applyX, top + 78, 52, 20).build());
-
-        addRenderableWidget(Button.builder(Component.literal("-1 W"), button -> sendButton(TransmitterMenu.BUTTON_POWER_DOWN))
-                .bounds(left + 16, top + 126, 64, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("+1 W"), button -> sendButton(TransmitterMenu.BUTTON_POWER_UP))
-                .bounds(left + 84, top + 126, 64, 20).build());
+        control(Component.literal("Apply"), button -> applyFrequencyInput(), applyX, top + 78, 52, 20, "",
+                "Save the entered frequency.");
+        control(Component.literal("−1 W"), button -> sendButton(TransmitterMenu.BUTTON_POWER_DOWN),
+                left + 16, top + 126, 64, 20, "", "Lower transmit power by one watt.");
+        control(Component.literal("+1 W"), button -> sendButton(TransmitterMenu.BUTTON_POWER_UP),
+                left + 84, top + 126, 64, 20, "", "Raise transmit power by one watt.");
 
         powerInput = new EditBox(font, left + 152, top + 128, inputWidth, 16, Component.translatable("screen.radio.power_input"));
         powerInput.setFilter(this::isNumericInput);
         powerInput.setHint(Component.literal("Power in W"));
+        powerInput.setTooltip(Tooltip.create(Component.literal(
+                "Power in watts. Higher power generally makes the station stronger and extends its range.")));
         powerInput.setValue(Integer.toString(menu.getPowerW()));
         addRenderableWidget(powerInput);
-        addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyPowerInput())
-                .bounds(applyX, top + 126, 52, 20).build());
-
-        addRenderableWidget(Button.builder(Component.translatable("screen.radio.rds.config"), button -> openRdsConfig())
-                .bounds(left + 16, top + 230, 136, 20).build());
-        directionalButton = addRenderableWidget(Button.builder(directionalityLabel(), button -> sendButton(TransmitterMenu.BUTTON_DIRECTIONAL_TOGGLE))
-                .bounds(left + 160, top + 230, imageWidth - 176, 20).build());
+        control(Component.literal("Apply"), button -> applyPowerInput(), applyX, top + 126, 52, 20, "",
+                "Save the entered transmit power.");
+        control(Component.literal("RDS settings"), button -> openRdsConfig(), left + 16, top + 230, 136, 20,
+                "≡", "Configure the station name, radio text, station ID and alternate frequencies sent to compatible FM radios.");
+        directionalButton = control(directionalityLabel(), button -> sendButton(TransmitterMenu.BUTTON_DIRECTIONAL_TOGGLE),
+                left + 160, top + 230, imageWidth - 176, 20, "➤",
+                "Focus the broadcast in the configured direction. Turn this off to transmit in all directions.");
 
         streamUrlInput = new EditBox(font, left + 16, top + 176, imageWidth - 92, 16, Component.translatable("screen.radio.stream_url"));
         streamUrlInput.setHint(Component.translatable("screen.radio.stream_url_hint"));
         streamUrlInput.setMaxLength(1024);
+        streamUrlInput.setTooltip(Tooltip.create(Component.literal(
+                "Enter a direct audio stream URL. To use a recording or playlist instead, open Audio.")));
         streamUrlInput.setValue(menu.getStreamUrl());
         addRenderableWidget(streamUrlInput);
-        addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyStreamUrlInput())
-                .bounds(applyX, top + 174, 52, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("LIBRARY"), button -> {
-                    saveStreamIfEdited();
-                    minecraft.setScreen(new AudioLibraryScreen(this, menu.containerId, false));
-                })
-                .bounds(left + imageWidth - 106, top + 155, 90, 17).build());
-        addRenderableWidget(Button.builder(Component.literal("HISTORY"), button -> {
-                    saveStreamIfEdited();
-                    minecraft.setScreen(new StreamHistoryScreen(this, menu.containerId, url -> {
-                        streamUrlInput.setValue(url);
-                        applyStreamUrlInput();
-                    }));
-                }).bounds(left + 16, top + 204, 90, 20).build());
-        Button syncStream = addRenderableWidget(Button.builder(Component.literal("SYNC STREAM"), button -> {
-                    saveStreamIfEdited();
-                    PacketDistributor.sendToServer(new SetFmRdsConfigPayload(menu.containerId, "sync_stream_network", ""));
-                }).bounds(left + 110, top + 204, imageWidth - 126, 20).build());
-        syncStream.setTooltip(Tooltip.create(Component.literal("Syncs the stream to other transmitters with this PI")));
+        control(Component.literal("Apply"), button -> applyStreamUrlInput(), applyX, top + 174, 52, 20, "",
+                "Save the audio source listeners will hear.");
+        control(Component.literal("Audio ▾"), this::openAudioMenu, left + 16, top + 204, 112, 20, "♫",
+                "Choose a saved recording or playlist, reuse a past stream, or share the stream across the station network.");
         lastFrequencyText = frequencyInput.getValue();
         lastPowerText = powerInput.getValue();
         lastStreamUrl = streamUrlInput.getValue();
+    }
+
+    private void openStationMenu(Button button) {
+        var entries = List.of(
+                new DashboardControls.Choice("Presets", "Save or recall station settings without changing frequency or power."),
+                new DashboardControls.Choice("Site name", "Name this transmitter site for the registry, webserver and map."),
+                new DashboardControls.Choice("FM+ / eFM+", menu.fmPlus().enabled
+                        ? "Configure digital sidebands and their audio services."
+                        : "Install an FM+ or eFM+ upgrade item on the transmitter to use this option."));
+        dropdown.toggle(button, entries, -1, width, height, index -> {
+            saveStreamIfEdited();
+            switch (index) {
+                case 0 -> openPresets();
+                case 1 -> minecraft.setScreen(new SiteNameScreen(this, menu.containerId));
+                case 2 -> {
+                    if (menu.fmPlus().enabled) minecraft.setScreen(new FmPlusScreen(this, menu));
+                }
+            }
+        });
+    }
+
+    private void openAudioMenu(Button button) {
+        var entries = List.of(
+                new DashboardControls.Choice("Audio library", "Broadcast a song or playlist saved with a Recorder."),
+                new DashboardControls.Choice("Stream history", "Reuse a stream URL previously configured for a station."),
+                new DashboardControls.Choice("Sync stream", "Use the most common audio stream across transmitters with the same RDS PI code."));
+        dropdown.toggle(button, entries, -1, width, height, index -> {
+            saveStreamIfEdited();
+            switch (index) {
+                case 0 -> minecraft.setScreen(new AudioLibraryScreen(this, menu.containerId, false));
+                case 1 -> minecraft.setScreen(new StreamHistoryScreen(this, menu.containerId, url -> {
+                    streamUrlInput.setValue(url);
+                    applyStreamUrlInput();
+                }));
+                case 2 -> PacketDistributor.sendToServer(new SetFmRdsConfigPayload(menu.containerId, "sync_stream_network", ""));
+            }
+        });
     }
 
     private void sendButton(int buttonId) {
@@ -122,23 +135,16 @@ public class TransmitterScreen extends AbstractContainerScreen<TransmitterMenu> 
     }
 
     @Override
-    public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(guiGraphics, mouseX, mouseY, partialTick);
-        super.render(guiGraphics, mouseX, mouseY, partialTick);
-        renderTooltip(guiGraphics, mouseX, mouseY);
-    }
-
-    @Override
     protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
-        TransmitterUi.frame(guiGraphics, leftPos, topPos, imageWidth, imageHeight);
-        TransmitterUi.card(guiGraphics, leftPos + 12, topPos + 58, imageWidth - 24, 44);
-        TransmitterUi.card(guiGraphics, leftPos + 12, topPos + 106, imageWidth - 24, 44);
-        TransmitterUi.card(guiGraphics, leftPos + 12, topPos + 154, imageWidth - 24, 44);
+        DashboardControls.frame(guiGraphics, leftPos, topPos, imageWidth, imageHeight);
+        DashboardControls.panel(guiGraphics, leftPos + 12, topPos + 58, imageWidth - 24, 44);
+        DashboardControls.panel(guiGraphics, leftPos + 12, topPos + 106, imageWidth - 24, 44);
+        DashboardControls.panel(guiGraphics, leftPos + 12, topPos + 154, imageWidth - 24, 44);
     }
 
     @Override
     protected void renderLabels(GuiGraphics guiGraphics, int mouseX, int mouseY) {
-        guiGraphics.drawString(font, imageWidth < 350 ? "FM TX" : "FM TRANSMITTER", 13, 13, TransmitterUi.TEXT, false);
+        guiGraphics.drawString(font, imageWidth < 350 ? "FM TX" : "FM TRANSMITTER", 13, 13, DashboardControls.TEXT, false);
         TransmitterUi.status(guiGraphics, font,
                 menu.hasAntennaConnected() ? "Antenna OK" : "No antenna", 16, 38,
                 menu.hasAntennaConnected());
@@ -151,8 +157,8 @@ public class TransmitterScreen extends AbstractContainerScreen<TransmitterMenu> 
     }
 
     private void drawCardLabel(GuiGraphics graphics, String label, String value, int y) {
-        graphics.drawString(font, label, 16, y, TransmitterUi.ACCENT, false);
-        graphics.drawString(font, value, imageWidth - 16 - font.width(value), y, TransmitterUi.MUTED, false);
+        graphics.drawString(font, label, 16, y, DashboardControls.BLUE, false);
+        graphics.drawString(font, value, imageWidth - 16 - font.width(value), y, DashboardControls.MUTED, false);
     }
 
     private void openRdsConfig() {
