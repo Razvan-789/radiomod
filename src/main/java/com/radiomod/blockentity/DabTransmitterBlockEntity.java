@@ -26,7 +26,6 @@ public class DabTransmitterBlockEntity extends BlockEntity {
     private static final String KEY_POWER_W = "PowerW";
     private static final String KEY_ANTENNA_POS = "AntennaPos";
     private static final String KEY_ERROR_CORRECTION = "ErrorCorrection";
-    private static final String KEY_ENSEMBLE_ID = "EnsembleId";
     private static final String KEY_ENSEMBLE_NAME = "EnsembleName";
     private static final String KEY_LINKED_SERVER_POS = "LinkedServerPos";
     private static final String KEY_LINKED_ENSEMBLE_INDEX = "LinkedEnsembleIndex";
@@ -44,7 +43,6 @@ public class DabTransmitterBlockEntity extends BlockEntity {
     private BlockPos antennaPos;
     private DabErrorCorrection errorCorrection = DabErrorCorrection.EEP_3A;
     private DabVersion dabVersion = DabVersion.DAB_PLUS;
-    private int ensembleId = 1001;
     private String ensembleName = "BLANK MUX A";
     private String siteName = "";
     @Nullable
@@ -190,12 +188,8 @@ public class DabTransmitterBlockEntity extends BlockEntity {
     }
 
     public int getEnsembleId() {
-        return ensembleId;
-    }
-
-    public void setEnsembleId(int ensembleId) {
-        this.ensembleId = Math.max(0, Math.min(65_535, ensembleId));
-        setChanged();
+        var mux = resolveLinkedMux();
+        return mux == null ? 0 : mux.ensembleId();
     }
 
     public String getEnsembleName() {
@@ -300,11 +294,6 @@ public class DabTransmitterBlockEntity extends BlockEntity {
         setChanged();
     }
 
-    public String getSfnIdentity() {
-        return linkedServerPos == null ? "legacy:" + getBlockPos().asLong()
-                : "server:" + linkedServerPos.asLong() + ":" + linkedMuxId;
-    }
-
     public DabVersion getDabVersion() {
         return dabVersion;
     }
@@ -386,7 +375,6 @@ public class DabTransmitterBlockEntity extends BlockEntity {
         tag.putInt(KEY_POWER_W, powerW);
         tag.putInt(KEY_ERROR_CORRECTION, errorCorrection.ordinal());
         tag.putInt(KEY_DAB_VERSION, dabVersion.ordinal());
-        tag.putInt(KEY_ENSEMBLE_ID, ensembleId);
         tag.putString(KEY_ENSEMBLE_NAME, ensembleName);
         tag.putBoolean(KEY_SERVER_UNLINKED, serverUnlinked);
         if (linkedServerPos != null) {
@@ -414,7 +402,6 @@ public class DabTransmitterBlockEntity extends BlockEntity {
         errorCorrection = DabErrorCorrection.values()[index];
         int dabIndex = Math.max(0, Math.min(DabVersion.values().length - 1, tag.getInt(KEY_DAB_VERSION)));
         dabVersion = DabVersion.values()[dabIndex];
-        ensembleId = Math.max(0, Math.min(65_535, tag.getInt(KEY_ENSEMBLE_ID)));
         ensembleName = sanitizeEnsembleName(tag.getString(KEY_ENSEMBLE_NAME));
         siteName = com.radiomod.signal.TransmitterSites.clean(tag.getString(KEY_SITE_NAME));
         linkedServerPos = tag.contains(KEY_LINKED_SERVER_POS) ? BlockPos.of(tag.getLong(KEY_LINKED_SERVER_POS)) : null;

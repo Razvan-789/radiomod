@@ -121,6 +121,8 @@ public class RadioClient {
         );
         event.<RadioMenu, SonyRadioScreen>register(Radio.SONY_RADIO_MENU.get(), SonyRadioScreen::new);
         event.<RadioMenu, SonyRadioScreen>register(Radio.DIGITRADIO_210_MENU.get(), SonyRadioScreen::new);
+        event.<Dx3Menu, com.radiomod.client.screen.DashboardRadioScreen>register(Radio.DASHBOARD_MENU.get(),
+                com.radiomod.client.screen.DashboardRadioScreen::new);
         event.<Dx3Menu, Dx3Screen>register(Radio.DX3_MENU.get(), Dx3Screen::new);
         event.<Dx3Menu, Dx3Screen>register(Radio.DX3_RECEIVER_MENU.get(), Dx3Screen::new);
         event.<Dx3Menu, TechnisatScreen>register(Radio.TECHNISAT_MENU.get(), TechnisatScreen::new);
@@ -136,6 +138,8 @@ public class RadioClient {
         event.<AdsbTransponderMenu, AdsbTransponderScreen>register(Radio.ADSB_TRANSPONDER_MENU.get(), AdsbTransponderScreen::new);
         event.<NavigatorMenu, NavigatorScreen>register(Radio.NAVIGATOR_MENU.get(), NavigatorScreen::new);
         event.<VorTransmitterMenu, VorTransmitterScreen>register(Radio.VOR_TRANSMITTER_MENU.get(), VorTransmitterScreen::new);
+        event.register(Radio.SATELLITE_TRANSMITTER_MENU.get(),
+                com.radiomod.client.screen.SatelliteTransmitterScreen::new);
         event.register(Radio.TRANSMITTER_MENU.get(), TransmitterScreen::new);
         event.register(Radio.DAB_TRANSMITTER_MENU.get(), DabTransmitterScreen::new);
         event.register(Radio.DRM_TRANSMITTER_MENU.get(), DrmTransmitterScreen::new);
@@ -157,13 +161,17 @@ public class RadioClient {
         if (pinnedLevel != minecraft.level) {
             TechnisatPinnedState.clear();
             Dx3PlayerState.clear();
+            com.radiomod.client.screen.DashboardRadioScreen.clearPin();
+            com.radiomod.client.screen.TiiMapView.clearPin();
             releasePinnedArtwork(minecraft);
             NavigatorHudState.clear();
             SpectrumAnalyserState.clearClient();
             pinnedLevel = minecraft.level;
         }
+        if (minecraft.level == null) com.radiomod.client.AudioImportHud.clear();
         SpectrumAnalyserAudio.tick(minecraft);
         SpectrumConstellation.update(SpectrumAnalyserState.freshClient());
+        com.radiomod.client.screen.TiiMapView.tickPin(minecraft);
         if (minecraft.isPaused()) {
             return;
         }
@@ -177,11 +185,13 @@ public class RadioClient {
         Player player = minecraft.player;
         int nextY = 8;
         if (player != null) {
+            nextY = com.radiomod.client.AudioImportHud.render(event.getGuiGraphics(), minecraft, nextY);
             nextY = renderSpectrumConstellationHud(event.getGuiGraphics(), minecraft, player, nextY);
             nextY = renderMeterHud(event.getGuiGraphics(), minecraft, player, nextY);
             nextY = renderNavigatorHud(event.getGuiGraphics(), minecraft, player, nextY);
             if (TechnisatPinnedState.hasPinned())
                 nextY = renderTechnisatReceiverHud(event.getGuiGraphics(), minecraft, nextY);
+            nextY = com.radiomod.client.screen.TiiMapView.renderPin(event.getGuiGraphics(), minecraft, nextY);
         }
         if (player != null && PortableDrmRadioItem.isSelected(player)
                 && PortableDrmRadioItem.hasInInventory(player)) {
@@ -196,7 +206,8 @@ public class RadioClient {
         if (RadioItem.isDx3Pinned(player) && RadioItem.isDx3Selected(player)) {
             if (RadioItem.isTechnisatSelected(player) && RadioItem.getMode(player) == RadioItem.MODE_DRM)
                 renderPortableDrmHud(event.getGuiGraphics(), minecraft, player, true, nextY);
-            else renderDx3Hud(event.getGuiGraphics(), minecraft, player, nextY);
+            else if (!com.radiomod.client.screen.DashboardRadioScreen.renderPin(event.getGuiGraphics(), minecraft, nextY))
+                renderDx3Hud(event.getGuiGraphics(), minecraft, player, nextY);
             return;
         }
         if (!RadioItem.isHudPinned(player)) {
@@ -515,7 +526,7 @@ public class RadioClient {
             if (inventory.items.get(i).is(Radio.BLACK_DIGITAL_RADIO_ITEM.get())) {
                 return true;
             }
-            if (inventory.items.get(i).is(Radio.DX3_RADIO_ITEM.get())) {
+            if (inventory.items.get(i).getItem() instanceof com.radiomod.item.Dx3RadioItem) {
                 return true;
             }
             if (inventory.items.get(i).is(Radio.TECHNISAT_RADIO_ITEM.get())) return true;
@@ -531,7 +542,7 @@ public class RadioClient {
             if (inventory.offhand.get(i).is(Radio.BLACK_DIGITAL_RADIO_ITEM.get())) {
                 return true;
             }
-            if (inventory.offhand.get(i).is(Radio.DX3_RADIO_ITEM.get())) {
+            if (inventory.offhand.get(i).getItem() instanceof com.radiomod.item.Dx3RadioItem) {
                 return true;
             }
             if (inventory.offhand.get(i).is(Radio.TECHNISAT_RADIO_ITEM.get())) return true;

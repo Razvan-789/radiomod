@@ -30,6 +30,10 @@ public final class FmPlusScreen extends Screen {
         draft = menu.fmPlus();
     }
 
+    void previewLibrarySource(int index, String source) {
+        draft.set(index + "_stream", source);
+    }
+
     private void change(String key, String value) {
         draft.set(key, value);
         PacketDistributor.sendToServer(new SetFmRdsConfigPayload(menu.containerId, "plus_" + key, value));
@@ -85,6 +89,9 @@ public final class FmPlusScreen extends Screen {
             if (page == 1) {
                 text("name", "Station name", "Programme name (64 characters)", 64, y + 26);
                 text("stream", "Audio stream", draft.isDataOnly() ? "Uses analogue FM stream in DATA-ONLY mode" : "https://… or radio-file://…", 1024, y + 51);
+                if (!draft.isDataOnly()) button("LIBRARY", left + panelWidth - 80, y + 104, 68,
+                        "Select a song, playlist, or YouTube import from the Recorder library.",
+                        () -> minecraft.setScreen(new AudioLibraryScreen(this, menu.containerId, service)));
                 Checkbox dataOnly = addRenderableWidget(Checkbox.builder(Component.literal("DATA-ONLY FM+ (analogue audio)"), font)
                         .pos(left + 12, y + 82).selected(draft.isDataOnly())
                         .onValueChange((box, checked) -> { change("data_only", Boolean.toString(checked)); rebuildWidgets(); })

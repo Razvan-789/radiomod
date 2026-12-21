@@ -40,7 +40,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
     private static final int TEXT = 0xFFEDEDFC;
     private static final int DIM = 0xFFADB3C8;
 
-    private enum Filter { FM, DAB, PLUS, ALL, PLAYER, TII }
+    private enum Filter { FM, DAB, PLUS, ALL, PLAYER, MAP }
     private enum Sort { FREQUENCY, NAME, GROUP }
 
     private Filter filter = Filter.ALL;
@@ -51,12 +51,12 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
     private Button plusTab;
     private Button allTab;
     private Button playerTab;
-    private Button tiiTab, mapIn, mapOut, mapFit;
+    private Button tiiTab, mapIn, mapOut, mapFit, mapPin;
     private final TiiMapView tiiMap = new TiiMapView();
 
     @Override public TiiMapView tiiMap() { return tiiMap; }
     @Override public int tiiContainerId() { return menu.containerId; }
-    @Override public boolean tiiVisible() { return filter == Filter.TII; }
+    @Override public boolean tiiVisible() { return filter == Filter.MAP; }
 
     @Override protected void containerTick() {
         super.containerTick();
@@ -90,6 +90,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
     @Override
     protected void init() {
         super.init();
+        if (!menu.isReceiver()) DashboardRadioScreen.clearPin();
         compactList = Config.DX3_COMPACT_LIST.get();
         theme = Config.DX3_THEME.get();
         edge = FastColor.ARGB32.lerp(0.18f, theme.panel(), theme.accent());
@@ -100,10 +101,14 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
         plusTab = tab("FM+", Filter.PLUS, 154, 74);
         allTab = tab("All stations", Filter.ALL, 232, 82);
         playerTab = tab("Now Playing", Filter.PLAYER, 318, 67);
-        tiiTab = tab("TII", Filter.TII, 389, 37);
-        mapIn = control(Component.literal("+"), button -> tiiMap.zoom(.8), 18, 68, 20, 17);
-        mapOut = control(Component.literal("−"), button -> tiiMap.zoom(1.25), 18, 87, 20, 17);
-        mapFit = control(Component.literal("Fit"), button -> tiiMap.fit(), 18, 106, 20, 17);
+        tiiTab = tab("Map", Filter.MAP, 389, 37);
+        mapIn = control(Component.literal("+"), button -> tiiMap.zoom(.8), 14, 269, 32, 20);
+        mapOut = control(Component.literal("−"), button -> tiiMap.zoom(1.25), 50, 269, 32, 20);
+        mapFit = control(Component.literal("Fit"), button -> tiiMap.fit(), 86, 269, 40, 20);
+        mapPin = control(Component.literal("Pin map"), button -> {
+            TiiMapView.togglePin();
+            updateButtons();
+        }, 130, 269, 90, 20);
         control(Component.literal("Settings"), button -> DabArtworkView.openSettings(this, menu),
                 337, 10, 66, 18);
         control(Component.literal("×"), button -> onClose(), 408, 10, 20, 18);
@@ -176,7 +181,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
             return;
         }
         if (tiiVisible()) {
-            tiiMap.render(graphics, font, x + 14, y + 63, WIDTH - 28, 194, theme.accent());
+            tiiMap.renderWithSidebar(graphics, font, x + 14, y + 63, WIDTH - 28, 194, theme.accent());
             return;
         }
         int count = visibleStations().size();
@@ -207,7 +212,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
             graphics.drawString(font, state != null && state.antenna() ? "ANTENNA LINKED" : "WEAK / NO ANTENNA",
                     134, 27, state != null && state.antenna() ? theme.accent() : 0xFFFFB982, false);
         }
-        graphics.drawString(font, Component.literal(tiiVisible() ? "TII MAP" : filter == Filter.PLAYER ? "NOW PLAYING" : "STATIONS"),
+        graphics.drawString(font, Component.literal(tiiVisible() ? "MAP" : filter == Filter.PLAYER ? "NOW PLAYING" : "STATIONS"),
                 134, 15, theme.accent(), false);
         drawStatus(graphics);
         if (tiiVisible()) return;
@@ -256,7 +261,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
         }
         int x = (int) mouseX - leftPos;
         int y = (int) mouseY - topPos;
-        if (tiiVisible()) return super.mouseClicked(mouseX, mouseY, button) || tiiMap.click(mouseX, mouseY, button);
+        if (tiiVisible()) return tiiMap.click(mouseX, mouseY, button) || super.mouseClicked(mouseX, mouseY, button);
         if (filter == Filter.PLAYER && x >= 29 && x < 93 && y >= 83 && y < 147) {
             Dx3Station station = selectedStation();
             if (station != null && station.dab() && DabArtworkView.openSlideshow(this, menu)) return true;
@@ -384,6 +389,7 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
     private void chooseFilter(Filter nextFilter) {
         filter = nextFilter;
         if (tiiVisible()) tiiMap.open();
+        else tiiMap.release(0);
         firstRow = 0;
         updateButtons();
     }
@@ -409,12 +415,15 @@ public class Dx3Screen extends AbstractContainerScreen<Dx3Menu> implements TiiMa
         playerTab.active = filter != Filter.PLAYER;
         tiiTab.active = !tiiVisible();
         mapIn.visible = mapOut.visible = mapFit.visible = tiiVisible();
+        mapPin.visible = tiiVisible() && !menu.isReceiver();
+        mapPin.setMessage(Component.literal(TiiMapView.isPinned() ? "Unpin map" : "Pin map"));
         previous.visible = filter != Filter.PLAYER && !tiiVisible();
         next.visible = filter != Filter.PLAYER && !tiiVisible();
         previous.active = filter != Filter.PLAYER && firstRow > 0;
         next.active = filter != Filter.PLAYER && firstRow + rowCount() < visibleStations().size();
         sortButton.visible = filter != Filter.PLAYER && !tiiVisible();
         sortButton.setMessage(sortLabel());
+        linkButton.visible = !tiiVisible();
         linkButton.setMessage(linkLabel());
         int linkMode = linkMode();
         if (linkMode != shownLinkMode) {

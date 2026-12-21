@@ -15,8 +15,12 @@ public final class VorReception {
                       double dmeBlocks, double snrDb, boolean dme, BlockPos transmitterPos) { }
 
     /** Transmitter and receiver altitude contribute equally to line-of-sight range. */
+    private static double altitudeRangeKm(double y) {
+        return 4 + 276 * Math.clamp((y - 62) / (640 - 62), 0, 1);
+    }
+
     public static double rangeKm(double navigatorY, double antennaY) {
-        return AdsbReception.rangeKm(navigatorY, antennaY);
+        return (altitudeRangeKm(navigatorY) + altitudeRangeKm(antennaY)) / 2.0;
     }
 
     @Nullable public static Fix receive(ServerLevel level, Vec3 listener, int frequencyKhz) {

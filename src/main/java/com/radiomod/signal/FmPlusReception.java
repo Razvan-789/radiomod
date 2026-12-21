@@ -15,7 +15,10 @@ public final class FmPlusReception {
             String text = switch (metadata().getString("rtmode")) {
                 case "url" -> DynamicRadioTextResolver.text(metadata().getString("rturl"));
                 case "icy" -> DynamicRadioTextResolver.icyText(source());
-                default -> metadata().getString("rt");
+                default -> {
+                    String manual = metadata().getString("rt");
+                    yield manual.isBlank() ? com.radiomod.server.AudioLibraryMedia.nowPlaying(source()) : manual;
+                }
             };
             return text.substring(0, Math.min(256, text.length()));
         }
@@ -55,6 +58,7 @@ public final class FmPlusReception {
         return selected(p, true);
     }
     public static Service selected(Player p, boolean requireDecode){
+        if (OrbitFm.isOrbit(p.level())) return null;
         String mux=RadioItem.getDabStationMux(p);if(!mux.startsWith("FM+:"))return null;
         try{
             int freq=Integer.parseInt(mux.substring(4)),index=Integer.parseInt(RadioItem.getDabStationSid(p)); Service best=null;

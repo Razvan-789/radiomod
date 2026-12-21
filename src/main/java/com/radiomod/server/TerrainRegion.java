@@ -33,6 +33,20 @@ final class TerrainRegion {
         Arrays.fill(heights, UNKNOWN);
     }
 
+    TerrainRegion(TerrainRegion source, long modified, long size) {
+        this(source.x, source.z, modified, size);
+        System.arraycopy(source.heights, 0, heights, 0, heights.length);
+        hasTerrain = source.hasTerrain;
+    }
+
+    boolean matches(int localX, int localZ, short[] cells) {
+        for (int row = 0; row < 4; row++) {
+            int offset = (localZ + row) * GRID_SIZE + localX;
+            if (!Arrays.equals(heights, offset, offset + 4, cells, row * 4, row * 4 + 4)) return false;
+        }
+        return true;
+    }
+
     /** Header entries are discovery hints. Minecraft's storage worker resolves all actual chunk reads. */
     static int[] occupiedSlots(Path source) throws IOException {
         ByteBuffer header = ByteBuffer.allocate(4096);

@@ -160,7 +160,7 @@ public final class MagicDabReception {
     }
 
     private static String eid(DabSfnReception.Group group) {
-        return String.format(Locale.ROOT, "%04X", group.transmitter().getEnsembleId());
+        return String.format(Locale.ROOT, "%04X", group.ensemble().ensembleId());
     }
 
     private static List<SyncMagicDabPayload.Tii> tii(DabSfnReception.Group group) {
@@ -223,7 +223,7 @@ public final class MagicDabReception {
         List<SyncMagicDabPayload.Tii> tii = selected == null ? List.of() : tii(selected);
         return new SyncMagicDabPayload.View(channel,
                 lastScan == null ? ensemble == null ? "" : ensemble.name() : lastScan.ensemble(),
-                lastScan == null ? selected == null ? "" : eid(selected) : lastScan.eid(),
+                selected != null ? eid(selected) : lastScan == null ? "" : lastScan.eid(),
                 sid, tuned == null ? "" : tuned.label(), locked ? Dx3Catalog.limit(DabDlsResolver.text(tuned), 256) : "",
                 stream, source, server.hasAntennaConnected(), selected == null ? noise : selected.signalDbuv(),
                 selected == null ? EMPTY_SNR : selected.snrDb(), noise, ensemble == null ? 0 : ensemble.spiRate(),

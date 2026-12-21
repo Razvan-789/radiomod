@@ -325,6 +325,8 @@ public class TransmitterBlockEntity extends BlockEntity {
         preset.remove(KEY_FREQUENCY_KHZ);
         preset.remove(KEY_POWER_W);
         preset.remove(KEY_ANTENNA_POS);
+        preset.remove(KEY_ANTENNA_POS + "Offset");
+        preset.remove(KEY_ANTENNA_POS + "Full");
         preset.remove(KEY_SITE_NAME);
         preset.remove("OrbitalBroadcastId");
         return preset;
@@ -334,7 +336,8 @@ public class TransmitterBlockEntity extends BlockEntity {
         CompoundTag settings = saveWithoutMetadata(registries);
         for (String key : preset.getAllKeys()) {
             if (!key.equals(KEY_FREQUENCY_KHZ) && !key.equals(KEY_POWER_W)
-                    && !key.equals(KEY_ANTENNA_POS) && !key.equals(KEY_SITE_NAME) && !key.equals("id")
+                    && !key.equals(KEY_ANTENNA_POS) && !key.equals(KEY_ANTENNA_POS + "Offset")
+                    && !key.equals(KEY_ANTENNA_POS + "Full") && !key.equals(KEY_SITE_NAME) && !key.equals("id")
                     && !key.equals("OrbitalBroadcastId") && !key.equals("x") && !key.equals("y") && !key.equals("z")) {
                 settings.put(key, preset.get(key).copy());
             }
@@ -495,9 +498,7 @@ public class TransmitterBlockEntity extends BlockEntity {
         tag.putString(KEY_SITE_NAME, siteName);
         tag.putBoolean(KEY_DIRECTIONAL_ENABLED, directionalEnabled);
         tag.putInt(KEY_DIRECTION_DEGREES, directionDegrees);
-        if (antennaPos != null) {
-            tag.putLong(KEY_ANTENNA_POS, antennaPos.asLong());
-        }
+        AntennaLink.save(tag, KEY_ANTENNA_POS, this, antennaPos);
     }
 
     @Override
@@ -535,7 +536,7 @@ public class TransmitterBlockEntity extends BlockEntity {
         siteName = com.radiomod.signal.TransmitterSites.clean(tag.getString(KEY_SITE_NAME));
         directionalEnabled = tag.getBoolean(KEY_DIRECTIONAL_ENABLED);
         directionDegrees = Math.floorMod(tag.getInt(KEY_DIRECTION_DEGREES), 360);
-        antennaPos = tag.contains(KEY_ANTENNA_POS) ? BlockPos.of(tag.getLong(KEY_ANTENNA_POS)) : null;
+        antennaPos = AntennaLink.load(tag, KEY_ANTENNA_POS, getBlockPos());
     }
 
     @Override

@@ -99,7 +99,8 @@ public class WebserverBlockEntity extends BlockEntity {
         setChanged();
     }
     public boolean hasAntennaConnected() {
-        return antennaPos != null && level != null && (!laptop() || level.hasChunkAt(antennaPos))
+        return antennaPos != null && level != null && (!laptop() || level.hasChunkAt(antennaPos)
+                || com.radiomod.signal.MovingRadioPositions.isOnContraption(level, antennaPos))
                 && level.getBlockEntity(antennaPos) instanceof AntennaBlockEntity antenna
                 && !(antenna instanceof LoopAntennaBlockEntity)
                 && worldPosition.equals(antenna.getLinkedTransmitterPos());
@@ -187,7 +188,7 @@ public class WebserverBlockEntity extends BlockEntity {
         tag.putString("Location", location); tag.putString("BackgroundUrl", backgroundUrl);
         tag.putInt("ThemeColor", themeColor); tag.putBoolean("Drm", drm);
         tag.putInt("FmFrequencyKhz", fmFrequencyKhz); tag.putInt("DrmFrequencyKhz", drmFrequencyKhz);
-        if (antennaPos != null) tag.putLong("AntennaPos", antennaPos.asLong());
+        AntennaLink.save(tag, "AntennaPos", this, antennaPos);
         if (laptop()) {
             var list = new ListTag();
             favourites.forEach(sid -> list.add(StringTag.valueOf(sid)));
@@ -208,7 +209,7 @@ public class WebserverBlockEntity extends BlockEntity {
         fmFrequencyKhz = tag.contains("FmFrequencyKhz") ? SignalMath.clampFmFrequencyKhz(tag.getInt("FmFrequencyKhz")) : 101_700;
         drmFrequencyKhz = tag.contains("DrmFrequencyKhz")
                 ? Math.clamp(tag.getInt("DrmFrequencyKhz"), 150, DrmSignal.MAX_KHZ) : 1_000;
-        antennaPos = tag.contains("AntennaPos") ? BlockPos.of(tag.getLong("AntennaPos")) : null;
+        antennaPos = AntennaLink.load(tag, "AntennaPos", getBlockPos());
         if (laptop()) {
             favourites.clear();
             var list = tag.getList("Favourites", Tag.TAG_STRING);

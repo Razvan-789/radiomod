@@ -435,6 +435,12 @@ public class TransmitterMenu extends AbstractContainerMenu implements SiteNamedT
         applyRdsConfigAction("set_stream_url", source);
     }
 
+    public void setLibraryFmPlusSource(int service, String source) {
+        if (blockEntity != null && blockEntity.fmPlus.enabled && !blockEntity.fmPlus.isDataOnly()
+                && service >= 0 && service < blockEntity.fmPlus.channels())
+            applyRdsConfigAction("plus_" + service + "_stream", source);
+    }
+
     private DataSlot[] addCharSlots(int size) {
         DataSlot[] slots = new DataSlot[size];
         for (int i = 0; i < size; i++) {

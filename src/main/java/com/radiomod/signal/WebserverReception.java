@@ -71,7 +71,7 @@ public final class WebserverReception {
                         "", 0, 0, 0, 0, 0, 0, null, "", "", List.of());
             return new Sample(true, bestSignal, snr, 100,
                     best.getShortLabel().isBlank() ? best.getServiceLabel() : best.getShortLabel(),
-                    "", "", best.getTextMessage(), false, "", 0, 0, 0, 0, 0, 0, null,
+                    "", "", best.getBroadcastText(), false, "", 0, 0, 0, 0, 0, 0, null,
                     ServerAudioProxy.buildOpusEquivalentMp3ProxyToken(best.getStreamUrl(), best.getOpusBitrateKbps()),
                     best.getStreamUrl(), List.of());
         }

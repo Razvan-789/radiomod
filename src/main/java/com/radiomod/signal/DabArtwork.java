@@ -226,6 +226,7 @@ public final class DabArtwork {
             decode.identity = "";
             return decode.progress = -1;
         }
+        var libraryArt = coverArt ? com.radiomod.server.AudioLibraryMedia.nowPlayingArtwork(service.streamUrl()) : null;
         String dls = coverArt ? Dx3Catalog.limit(DabDlsResolver.text(service).strip(), 256) : "";
         int loop = switch (service.padKbps()) {
             case 24 -> 200;
@@ -234,7 +235,7 @@ public final class DabArtwork {
             default -> 400;
         };
         String assetKey = service.motUrl() + "\n" + dls + "\n" + service.label()
-                + "\n" + logoUrl + "\n" + service.hdMot() + "\n" + coverArt;
+                + "\n" + logoUrl + "\n" + service.hdMot() + "\n" + coverArt + "\n" + libraryArt;
         String identity = loop + "\n" + assetKey;
         if (!identity.equals(decode.identity)) {
             decode.identity = identity;
@@ -244,7 +245,7 @@ public final class DabArtwork {
         }
         if (decode.complete && cache.get(station) != null) return decode.progress = -1;
         var asset = DabArtworkAssets.slideshow(assetKey, service.motUrl(), dls, service.label(), logoUrl,
-                service.hdMot(), coverArt);
+                service.hdMot(), coverArt, libraryArt);
         long elapsed = tick - decode.start;
         if (elapsed < 0) return decode.progress = 0;
         if (elapsed < loop) return decode.progress = (int) (100 * elapsed / loop);
@@ -286,10 +287,15 @@ public final class DabArtwork {
 
     public static int[] thumbnail(Player player, String radio, DabEnsembleDefinition mux,
                                   DabStationDefinition service) {
+        return thumbnail(player, radio, mux, service, false);
+    }
+
+    public static int[] thumbnail(Player player, String radio, DabEnsembleDefinition mux,
+                                  DabStationDefinition service, boolean detailed) {
         if (mux.spiRate() == 0 || !player.getPersistentData().getCompound(CACHE_KEY)
                 .getCompound(radio).getBoolean(muxKey(player, mux))) return null;
         var asset = DabArtworkAssets.logo(service.logoUrl());
-        return asset == null ? null : asset.thumbnail();
+        return asset == null ? null : detailed ? asset.listThumbnail() : asset.thumbnail();
     }
 
     public static int[] publishedLogo(DabEnsembleDefinition mux, DabStationDefinition service, boolean large) {

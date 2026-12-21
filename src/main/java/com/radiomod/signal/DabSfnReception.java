@@ -15,6 +15,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** Combines synchronized transmitters carrying the same multiplex on one frequency. */
 public final class DabSfnReception {
+    private static final double TII_MIN_SNR_DB = 4.0;
+
     private DabSfnReception() {
     }
 
@@ -34,7 +36,7 @@ public final class DabSfnReception {
                     double snr = Math.min(SignalMath.MAX_DAB_SNR_DB,
                             SignalMath.calculateDabSnrDb(signal, noise) + multipathGain - speedPenalty);
                     return new Group(group.frequencyKhz(), group.transmitter(), group.ensemble(),
-                            signal, snr, group.transmitterCount(), group.tiiSignals());
+                            signal, snr, group.transmitterCount(), group.members(), group.noiseDbuv(), multipathGain - speedPenalty);
                 }).toList();
     }
 
@@ -47,6 +49,7 @@ public final class DabSfnReception {
     public static List<Group> scan(Level level, Vec3 receiver, int overhead,
                                    int receiverFrequencyKhz, boolean underwater,
                                    BlockPos receiverAntennaPos, BlockPos receiverBlockPos) {
+        if (OrbitFm.isOrbit(level)) return List.of();
         Map<String, Aggregate> aggregates = new HashMap<>();
         double noise = SignalMath.calculateNoiseFloorDbuv(receiver);
         for (BlockPos pos : SignalNetwork.getTransmitters(level)) {
@@ -75,7 +78,7 @@ public final class DabSfnReception {
             if (Math.abs(frequency - receiveFrequency) < 800)
                 signal = PropagationEffects.dab(level, pos, receiver, frequency, signal, underwater);
             signal += receiveGain;
-            String key = frequency + ":" + transmitter.getEnsembleId() + ":" + transmitter.getSfnIdentity();
+            String key = frequency + ":" + ensemble.id();
             if (ensemble.stations().stream().anyMatch(station -> station.version() == null))
                 key += ":" + transmitter.getDabVersion();
             if (ensemble.stations().stream().anyMatch(station -> station.protection() == null))
@@ -90,21 +93,37 @@ public final class DabSfnReception {
                     combined, SignalMath.calculateDabSnrDb(combined, noise), aggregate.count,
                     aggregate.members.stream()
                             .sorted(Comparator.comparingDouble(Member::signalDbuv).reversed())
-                            .map(member -> new TiiSignal(member.transmitter().getTiiCode(),
-                                    member.signalDbuv() - aggregate.strongestSignal, member.signalDbuv(),
-                                    member.transmitter()))
-                            .toList()));
+                            .map(member -> new MemberSignal(member.transmitter(), member.signalDbuv(),
+                                    member.signalDbuv() - aggregate.strongestSignal))
+                            .toList(), noise, 0));
         }
         return result;
     }
 
     public record Group(int frequencyKhz, DabTransmitterBlockEntity transmitter,
                         DabServerBlockEntity.DabEnsembleDefinition ensemble,
-                        double signalDbuv, double snrDb, int transmitterCount, List<TiiSignal> tiiSignals) {
+                        double signalDbuv, double snrDb, int transmitterCount, List<MemberSignal> members,
+                        double noiseDbuv, double snrAdjustment) {
+        public List<TiiSignal> tiiSignals() {
+            return tiiSignals(0);
+        }
+
+        public List<TiiSignal> tiiSignals(double receiverLoss) {
+            var detected = new ArrayList<TiiSignal>();
+            for (MemberSignal member : members) {
+                double snr = Math.min(SignalMath.MAX_DAB_SNR_DB,
+                        SignalMath.calculateDabSnrDb(member.signalDbuv() - receiverLoss, noiseDbuv) + snrAdjustment);
+                if (snr >= TII_MIN_SNR_DB) {
+                    detected.add(new TiiSignal(member.transmitter().getTiiCode(), member.relativeDb(), member.transmitter(), snr));
+                }
+            }
+            return detected;
+        }
     }
 
-    public record TiiSignal(String code, double relativeDb, double signalDbuv,
-                            DabTransmitterBlockEntity transmitter) {
+    private record MemberSignal(DabTransmitterBlockEntity transmitter, double signalDbuv, double relativeDb) { }
+
+    public record TiiSignal(String code, double relativeDb, DabTransmitterBlockEntity transmitter, double snrDb) {
     }
 
     private record Member(DabTransmitterBlockEntity transmitter, double signalDbuv) {

@@ -20,7 +20,7 @@ canvas:active { cursor: grabbing }
 .player { color: #9ce8ff }
 .transmitter { color: #ffd58a }
 #inspector { padding: .65rem 1rem; background: #19272a; border-top: 1px solid #395050; max-height: 55dvh; overflow: auto }
-#inspector form, #inspector fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem }
+#pathControls, #inspector form, #inspector fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem }
 #inspector fieldset { border: 1px solid #395050; padding: .3rem .6rem .5rem; margin: 0 }
 #inspector input { width: 7em }
 #inspector p { margin: .55rem 0 }
@@ -39,6 +39,10 @@ canvas:active { cursor: grabbing }
 </header>
 <canvas id="map" aria-label="Terrain contour map with transmitter and player positions"></canvas>
 <section id="inspector" aria-label="Line of sight inspector" hidden>
+<div id="pathControls">
+<label>Mode <select id="pathMode"><option value="manual">Manual trace</option><option value="live">Follow player radio</option></select></label>
+<label id="followControl" hidden>Player <select id="followPlayer"></select></label>
+</div>
 <form id="pathForm">
 <fieldset><legend>Transmitter</legend>
 <label>X <input name="txX" type="number" step="any" required></label>
@@ -67,10 +71,13 @@ const locationText = document.querySelector('#location');
 const inspector = document.querySelector('#inspector');
 const inspectButton = document.querySelector('#inspect');
 const pathForm = document.querySelector('#pathForm');
+const pathMode = document.querySelector('#pathMode');
+const followControl = document.querySelector('#followControl');
+const followPlayer = document.querySelector('#followPlayer');
 const pathStatus = document.querySelector('#pathStatus');
 const profileCanvas = document.querySelector('#profile');
 const pathFields = ['txX', 'txY', 'txZ', 'rxX', 'rxY', 'rxZ', 'frequency'];
-let picking, profile, pathRequest;
+let picking, profile, pathRequest, livePath;
 const regions = new Map();
 const regionSize = 512;
 const cacheLimit = 96;
@@ -171,15 +178,17 @@ function draw() {
       ctx.strokeRect(left, top, regionSize * scale, regionSize * scale);
     }
   }
-  if (profile && !inspector.hidden) {
+  const ray = pathMode.value === 'live' && livePath?.dimension === dimension.value
+    ? { start: livePath.source, end: livePath.receiver } : profile;
+  if (ray && !inspector.hidden) {
     ctx.beginPath();
     ctx.strokeStyle = '#9ce8ff';
     ctx.lineWidth = 2;
-    ctx.moveTo(screenX(profile.start.x), screenZ(profile.start.z));
-    ctx.lineTo(screenX(profile.end.x), screenZ(profile.end.z));
+    ctx.moveTo(screenX(ray.start.x), screenZ(ray.start.z));
+    ctx.lineTo(screenX(ray.end.x), screenZ(ray.end.z));
     ctx.stroke();
     ctx.lineWidth = 1;
-    for (const [label, point] of [['TX', profile.start], ['RX', profile.end]]) {
+    for (const [label, point] of [['TX', ray.start], ['RX', ray.end]]) {
       const x = screenX(point.x), z = screenZ(point.z);
       ctx.fillStyle = '#9ce8ff';
       ctx.fillRect(x - 3, z - 3, 6, 6);
@@ -219,22 +228,34 @@ function centerOnMarkers() {
   requestDraw();
 }
 
+let statePending = false;
+let listeningPaths = [];
 async function updateState() {
+  if (statePending) return;
+  statePending = true;
   try {
     const response = await fetch('/state');
     if (!response.ok) throw new Error();
     const state = await response.json();
     markers = state.markers;
+    listeningPaths = state.listeningPaths;
     if (state.dimensions.join() !== Array.from(dimension.options, option => option.value).join()) {
       const previous = dimension.value || 'minecraft:overworld';
       dimension.replaceChildren(...state.dimensions.map(value => new Option(value, value)));
       if (state.dimensions.includes(previous)) dimension.value = previous;
     }
-    status.textContent = state.paused ? 'Economy mode · survey paused' : 'Survey enabled · server empty';
+    status.textContent = state.paused ? 'Economy mode · survey paused' : 'Survey enabled';
     if (!initialized) { initialized = true; centerOnMarkers(); }
+    if (pathMode.value === 'live' && !inspector.hidden) await updateListeningPath();
     requestDraw();
   } catch {
     status.textContent = 'Server unavailable';
+    if (pathMode.value === 'live') {
+      listeningPaths = [];
+      clearProfile('Live reception data unavailable.');
+    }
+  } finally {
+    statePending = false;
   }
 }
 
@@ -281,32 +302,75 @@ function showProfile() {
   g.fillText('RX · ' + Math.round(profile.distance) + ' blocks', right, height - 6);
 }
 
-function clearProfile() {
+function clearProfile(message = 'Enter coordinates or pick endpoints on the map.') {
   pathRequest?.abort();
+  livePath = null;
   profile = null;
   profileCanvas.hidden = true;
-  pathStatus.textContent = 'Enter coordinates or pick endpoints on the map.';
+  pathStatus.textContent = message;
   requestDraw();
 }
 
-pathForm.addEventListener('input', clearProfile);
+pathForm.addEventListener('input', () => clearProfile());
 pathForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (!dimension.value) return;
   clearProfile();
-  const request = new AbortController();
-  pathRequest = request;
   const values = pathFields.map(name => pathForm.elements[name].valueAsNumber);
   values[6] = Math.round(values[6] * 1000);
   pathStatus.textContent = 'Tracing cached terrain…';
+  await tracePath(dimension.value, values);
+});
+
+async function updateListeningPath(recenter = false) {
+  pathRequest?.abort();
+  const names = markers.filter(marker => marker.kind === 'Player').map(marker => marker.name).sort();
+  if (names.join() !== Array.from(followPlayer.options, option => option.value).join()) {
+    const previous = followPlayer.value;
+    followPlayer.replaceChildren(...names.map(name => new Option(name, name)));
+    if (names.includes(previous)) followPlayer.value = previous;
+    else if (listeningPaths.length) followPlayer.value = listeningPaths[0].name;
+  }
+  const player = markers.find(marker => marker.kind === 'Player' && marker.name === followPlayer.value);
+  const path = listeningPaths.find(path => path.name === followPlayer.value);
+  if (player && (recenter || dimension.value !== player.dimension)) {
+    dimension.value = player.dimension;
+    centerX = player.x;
+    centerZ = player.z;
+  }
+  if (!path) {
+    clearProfile(player ? 'No active radio stream for ' + player.name + '.' : 'No players online.');
+    return;
+  }
+  if (recenter || !livePath || livePath.name !== path.name || livePath.dimension !== path.dimension) {
+    centerX = (path.source.x + path.receiver.x) / 2;
+    centerZ = (path.source.z + path.receiver.z) / 2;
+    if (viewWidth && viewHeight) {
+      const fitX = (viewWidth - 64) / Math.max(1, Math.abs(path.source.x - path.receiver.x));
+      const fitZ = (viewHeight - 64) / Math.max(1, Math.abs(path.source.z - path.receiver.z));
+      scale = Math.max(.125, Math.min(scale, fitX, fitZ));
+    }
+  }
+  livePath = path;
+  const caption = path.name + ' · ' + (path.label ? path.label + ' · ' : '') + (path.frequencyKhz / 1000).toFixed(3) + ' MHz';
+  pathStatus.textContent = caption;
+  requestDraw();
+  await tracePath(path.dimension, [path.source.x, path.source.y, path.source.z,
+    path.receiver.x, path.receiver.y, path.receiver.z, path.frequencyKhz], caption);
+}
+
+async function tracePath(world, values, caption = '') {
+  const request = new AbortController();
+  pathRequest = request;
+  const prefix = caption ? caption + ' · ' : '';
   try {
-    const response = await fetch('/path?' + encodeURIComponent(dimension.value) + '&' + values.join('&'),
+    const response = await fetch('/path?' + encodeURIComponent(world) + '&' + values.join('&'),
       { signal: request.signal });
     if (response.status === 422) throw new Error('Path exceeds the terrain trace limit.');
     if (!response.ok) throw new Error('Could not trace this path. Check the coordinates and frequency.');
     const result = await response.json();
     if (request.signal.aborted) return;
-    if (!result.distance) throw new Error('Choose endpoints in different horizontal terrain cells.');
+    if (!result.distance) throw new Error('Endpoints are in the same horizontal terrain cell.');
     profile = result;
     const checked = profile.cells.filter(cell => cell.checked);
     const missing = checked.filter(cell => cell.height == null).length;
@@ -316,7 +380,7 @@ pathForm.addEventListener('submit', async event => {
       : blocked ? 'Obstructed · ' + blocked + ' cells' : 'Clear line of sight';
     const loss = missing && missing === checked.length ? 'Terrain loss unavailable'
       : (missing ? 'Partial terrain estimate ' : 'Estimated terrain loss ') + profile.lossDb.toFixed(1) + ' dB';
-    pathStatus.textContent = summary + ' · ' + loss
+    pathStatus.textContent = prefix + summary + ' · ' + loss
       + (profile.lossEnabled ? ' · Reception uses it above −20 dB baseline SNR'
         : ' · Reception skips terrain loss in this dimension')
       + ' · Cyan ray, red obstructions, gray gaps';
@@ -324,9 +388,27 @@ pathForm.addEventListener('submit', async event => {
     showProfile();
     requestDraw();
   } catch (error) {
-    if (!request.signal.aborted) pathStatus.textContent = error.message;
+    if (!request.signal.aborted) {
+      profile = null;
+      profileCanvas.hidden = true;
+      pathStatus.textContent = prefix + error.message;
+      requestDraw();
+    }
   }
-});
+}
+
+pathMode.onchange = () => {
+  const live = pathMode.value === 'live';
+  pathForm.hidden = live;
+  followControl.hidden = !live;
+  pickOnMap(null);
+  clearProfile();
+  if (live) updateListeningPath(true);
+};
+followPlayer.onchange = () => {
+  clearProfile();
+  updateListeningPath(true);
+};
 
 function pickOnMap(endpoint) {
   picking = endpoint;
@@ -338,7 +420,10 @@ function pickOnMap(endpoint) {
 inspectButton.onclick = () => {
   inspector.hidden = !inspector.hidden;
   inspectButton.setAttribute('aria-expanded', !inspector.hidden);
-  if (inspector.hidden) pickOnMap(null);
+  if (inspector.hidden) {
+    pickOnMap(null);
+    if (pathMode.value === 'live') clearProfile();
+  } else if (pathMode.value === 'live') updateListeningPath();
   showProfile();
   requestDraw();
 };
@@ -384,10 +469,11 @@ dimension.onchange = () => {
   pickOnMap(null);
   clearProfile();
   centerOnMarkers();
+  if (pathMode.value === 'live' && !inspector.hidden) updateListeningPath();
 };
 new ResizeObserver(requestDraw).observe(map);
 updateState();
-setInterval(updateState, 2000);
+setInterval(updateState, 1000);
 </script>
 </body>
 </html>

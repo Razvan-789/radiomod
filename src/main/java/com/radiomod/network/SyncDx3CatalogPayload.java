@@ -16,6 +16,7 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
             SyncDx3CatalogPayload::write, SyncDx3CatalogPayload::read);
     private static final int MAX_STATIONS = 128;
     private static final int LOGO_PIXELS = 16 * 16;
+    private static final int DETAILED_LOGO_PIXELS = 32 * 32;
 
     private static void write(ByteBuf buffer, SyncDx3CatalogPayload payload) {
         buffer.writeInt(payload.containerId);
@@ -29,8 +30,10 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
             writeString(buffer, station.sortName(), 96);
             writeString(buffer, station.detail(), 96);
             int[] logo = station.logoPixels();
-            buffer.writeBoolean(logo != null && logo.length == LOGO_PIXELS);
-            if (logo != null && logo.length == LOGO_PIXELS) {
+            int logoFormat = logo == null ? 0 : logo.length == LOGO_PIXELS ? 1
+                    : logo.length == DETAILED_LOGO_PIXELS ? 2 : 0;
+            buffer.writeByte(logoFormat);
+            if (logoFormat != 0) {
                 for (int pixel : logo) {
                     buffer.writeInt(pixel);
                 }
@@ -56,8 +59,10 @@ public record SyncDx3CatalogPayload(int containerId, List<Dx3Station> stations) 
             String sortName = readString(buffer, 96);
             String detail = readString(buffer, 96);
             int[] logo = null;
-            if (buffer.readBoolean()) {
-                logo = new int[LOGO_PIXELS];
+            int logoFormat = buffer.readUnsignedByte();
+            if (logoFormat > 2) throw new IllegalArgumentException("Invalid DX3 logo format");
+            if (logoFormat != 0) {
+                logo = new int[logoFormat == 1 ? LOGO_PIXELS : DETAILED_LOGO_PIXELS];
                 for (int pixel = 0; pixel < LOGO_PIXELS; pixel++) {
                     logo[pixel] = buffer.readInt();
                 }

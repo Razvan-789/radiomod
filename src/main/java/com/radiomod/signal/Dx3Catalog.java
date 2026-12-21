@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import javax.imageio.ImageIO;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -42,6 +43,14 @@ public final class Dx3Catalog {
     }
 
     public static List<Dx3Station> scan(Player player) {
+        return scan(player, true);
+    }
+
+    public static List<Dx3Station> scan(Player player, boolean includeFmPlus) {
+        return scan(player, includeFmPlus, false);
+    }
+
+    public static List<Dx3Station> scan(Player player, boolean includeFmPlus, boolean detailedLogos) {
         Level level = player.level();
         Vec3 position = player.position();
         int overhead = SignalMath.countOverheadBlocks(level, position);
@@ -56,7 +65,8 @@ public final class Dx3Catalog {
                 continue;
             }
             double snr = FmSidebandInterference.analogueSnr(level, position, player.isUnderWater(), fm, frequency, 180, signal, noise);
-            if (fm.fmPlus.enabled && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
+            if (includeFmPlus && fm.fmPlus.enabled && !OrbitFm.isOrbit(level)
+                    && !RadioItem.isTechnisatSelected(player) && !RadioItem.isSonySelected(player)) {
                 double digital = FmPlusReception.signal(player, fm);
                 if (FmPlusReception.canDecode(player, fm, digital, FmPlusReception.snr(player, fm, digital))) {
                     digitalFrequencies.add(frequency);
@@ -99,7 +109,8 @@ public final class Dx3Catalog {
                 String sid = limit(service.sid(), 16);
                 String label = service.label().isBlank() ? "Station " + sid : service.label();
                 Dx3Station station = new Dx3Station(true, channel, sid, mux, limit(label, 96),
-                        limit(label, 96), "PTY: " + PtyNames.name(service.pty()), DabArtwork.thumbnail(player, "dx3", group.ensemble(), service));
+                        limit(label, 96), "PTY: " + PtyNames.name(service.pty()),
+                        DabArtwork.thumbnail(player, "dx3", group.ensemble(), service, detailedLogos));
                 putStrongest(best, sid.isBlank() ? "D:" + channel + ":" + mux
                         : "DSID:" + sid.toUpperCase(Locale.ROOT), station, strength);
             }
@@ -140,11 +151,12 @@ public final class Dx3Catalog {
                 double signal = service.analogSignal(player);
                 double snr = FmSidebandInterference.analogueSnr(player.level(), player.position(), player.isUnderWater(),
                         service.tx(), service.tx().getFrequencyKhz(), 180, signal, SignalMath.calculateNoiseFloorDbuv(player.position()));
-                return new DabPlayback(signal > -12 ? service.token() : "", service.source(), signal, snr, true);
+                return new DabPlayback(signal > -12 ? service.token() : "", service.source(), signal, snr, true, service.tx(), service.metadata().getString("name"));
             }
             service = FmPlusReception.selected(player);
             return service == null ? new DabPlayback("", "", 0, 0)
-                    : new DabPlayback(service.token(), service.source(), service.signal(), service.snr());
+                    : new DabPlayback(service.token(), service.source(), service.signal(), service.snr(),
+                            false, service.tx(), service.metadata().getString("name"));
         }
         String sid = com.radiomod.item.RadioItem.getDabStationSid(player);
         String mux = com.radiomod.item.RadioItem.getDabStationMux(player);
@@ -173,7 +185,7 @@ public final class Dx3Catalog {
                         && (best.streamUrl().isBlank() || strength > best.signalDbuv())) {
                     best = new DabPlayback(ServerAudioProxy.buildDabProxyToken(station.streamUrl(),
                             station.version(transmitter) == DabVersion.DAB_PLUS, station.audioKbps(transmitter)),
-                            station.streamUrl(), strength, snr);
+                            station.streamUrl(), strength, snr, false, transmitter, station.label());
                 }
             }
         }
@@ -489,9 +501,10 @@ public final class Dx3Catalog {
         }
     }
 
-    public record DabPlayback(String streamUrl, String sourceUrl, double signalDbuv, double snrDb, boolean analogAudio) {
+    public record DabPlayback(String streamUrl, String sourceUrl, double signalDbuv, double snrDb, boolean analogAudio,
+                              BlockEntity transmitter, String label) {
         public DabPlayback(String streamUrl, String sourceUrl, double signalDbuv, double snrDb) {
-            this(streamUrl, sourceUrl, signalDbuv, snrDb, false);
+            this(streamUrl, sourceUrl, signalDbuv, snrDb, false, null, "");
         }
     }
 

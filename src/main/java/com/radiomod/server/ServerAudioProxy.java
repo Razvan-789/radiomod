@@ -39,7 +39,7 @@ public final class ServerAudioProxy {
     private static final String PATH_PREFIX = "/fm/";
     private static final String DAB_PREFIX = "/dab/";
     private static final int PROXY_OUTPUT_SAMPLE_RATE_HZ = 44_100;
-    private static final long MAX_UPLOADED_DURATION_SECONDS = 2 * 60 * 60;
+    static final long MAX_UPLOADED_DURATION_SECONDS = 2 * 60 * 60;
     private static final Pattern DURATION_PATTERN = Pattern.compile("Duration: (\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
     private static final Pattern AUDIO_STREAM_PATTERN = Pattern.compile("(?m)^\\s*Stream #\\d+:\\d+[^\\n]*: Audio:");
     private static final int[] MP3_BITRATES_KBPS = {
@@ -101,6 +101,7 @@ public final class ServerAudioProxy {
         ffmpegExecutable = "";
         uploadedAudioDirectory = null;
         UPLOADED_DURATIONS.clear();
+        AudioLibraryMedia.clear();
         Radio.LOGGER.info("Stopped server audio proxy.");
     }
 
@@ -203,7 +204,7 @@ public final class ServerAudioProxy {
         }
         int query = sourceUrl.indexOf('?');
         String base = query >= 0 ? sourceUrl.substring(0, query) : sourceUrl;
-        return base + "?start=" + System.currentTimeMillis();
+        return AudioLibraryMedia.isPlaylist(sourceUrl) ? base : base + "?start=" + System.currentTimeMillis();
     }
 
     public static Path createTemporaryUpload(UUID owner) throws IOException {
@@ -221,16 +222,30 @@ public final class ServerAudioProxy {
     }
 
     public static String finishUploadedAudio(UUID owner, Path temporary, long expectedBytes, String name) throws IOException {
+        return finishUploadedAudio(owner, temporary, expectedBytes, name, null, null);
+    }
+
+    static String finishUploadedAudio(UUID owner, Path temporary, long expectedBytes, String name,
+                                     UUID libraryId, AudioLibraryMedia.Info media) throws IOException {
         Path root = uploadedAudioDirectory;
-        if (root == null) {
+        if (root == null || !temporary.startsWith(root.resolve(owner.toString()))) {
             throw new IOException("Audio proxy is not running");
         }
         Path ownerDirectory = root.resolve(owner.toString());
-        if (!temporary.getParent().equals(ownerDirectory) || Files.size(temporary) != expectedBytes) {
+        boolean playlist = media != null && "Playlist".equals(media.kind());
+        if (expectedBytes < 1 || Files.size(temporary) != expectedBytes
+                || !playlist && expectedBytes > AudioUploadManager.MAX_BYTES) {
             throw new IOException("Incomplete audio upload");
         }
-        double durationSeconds = validateAudioDuration(temporary);
-        UUID fileId = contentId(temporary);
+        AudioProbe probe = probeAudio(temporary, playlist);
+        double durationSeconds = probe.duration();
+        UUID fileId = libraryId == null ? contentId(temporary) : libraryId;
+        if (media == null && !probe.title().isBlank()) {
+            String title = probe.artist().isBlank() ? probe.title() : probe.artist() + " - " + probe.title();
+            media = AudioLibraryMedia.song(title);
+        } else if (media != null && media.loopSeconds() > 0) {
+            media = new AudioLibraryMedia.Info(media.kind(), media.tracks(), durationSeconds, media.shuffleEachPass());
+        }
         Path file = ownerDirectory.resolve(fileId + ".audio");
         synchronized (ServerAudioProxy.class) {
             if (uploadedAudioDirectory != root) {
@@ -239,6 +254,8 @@ public final class ServerAudioProxy {
             if (Files.isRegularFile(file)) {
                 UPLOADED_DURATIONS.put(file, durationSeconds);
                 saveAudioName(ownerDirectory, fileId, name, false);
+                if (media != null) AudioLibraryMedia.store(file, media);
+                else AudioLibraryMedia.invalidate(file);
                 return "radio-file://" + owner + "/" + fileId;
             }
             long storedBytes;
@@ -257,8 +274,15 @@ public final class ServerAudioProxy {
                         + Config.MAX_AUDIO_STORAGE_MIB.get() + " MiB)");
             }
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            UPLOADED_DURATIONS.put(file, durationSeconds);
-            saveAudioName(ownerDirectory, fileId, name, false);
+            try {
+                if (media != null) AudioLibraryMedia.store(file, media);
+                saveAudioName(ownerDirectory, fileId, name, false);
+                UPLOADED_DURATIONS.put(file, durationSeconds);
+            } catch (IOException failure) {
+                Files.deleteIfExists(file);
+                AudioLibraryMedia.delete(file);
+                throw failure;
+            }
         }
         return "radio-file://" + owner + "/" + fileId;
     }
@@ -300,7 +324,9 @@ public final class ServerAudioProxy {
         if (!ownsUploadedAudio(owner, id)) {
             throw new IOException("Audio file was not found");
         }
-        saveAudioName(ownerDirectory(owner), id, name, true);
+        Path directory = ownerDirectory(owner);
+        saveAudioName(directory, id, name, true);
+        AudioLibraryMedia.invalidate(directory.resolve(id + ".audio"));
     }
 
     public static synchronized void deleteUploadedAudio(UUID owner, UUID id) throws IOException {
@@ -310,18 +336,19 @@ public final class ServerAudioProxy {
         Path directory = ownerDirectory(owner);
         Path file = directory.resolve(id + ".audio");
         Files.delete(file);
+        AudioLibraryMedia.delete(file);
         UPLOADED_DURATIONS.remove(file);
         Properties names = readAudioNames(directory);
         names.remove(id.toString());
         writeAudioNames(directory, names);
     }
 
-    private static Path ownerDirectory(UUID owner) {
+    static Path ownerDirectory(UUID owner) {
         Path root = uploadedAudioDirectory;
         return root == null ? null : root.resolve(owner.toString());
     }
 
-    private static Properties readAudioNames(Path directory) throws IOException {
+    static Properties readAudioNames(Path directory) throws IOException {
         Properties names = new Properties();
         Path file = directory.resolve("names.properties");
         if (Files.isRegularFile(file)) {
@@ -357,15 +384,24 @@ public final class ServerAudioProxy {
         }
     }
 
-    private static double validateAudioDuration(Path file) throws IOException {
+    static final List<String> LOCAL_AUDIO_INPUT = List.of("-protocol_whitelist", "file",
+            "-format_whitelist", "mp3,wav,ogg,flac,aac,mov,matroska,webm");
+
+    static String ffmpeg() { return ffmpegExecutable; }
+
+    private record AudioProbe(double duration, String title, String artist) { }
+
+    private static AudioProbe probeAudio(Path file, boolean playlist) throws IOException {
         String executable = ffmpegExecutable;
         if (executable.isBlank()) {
             throw new IOException("FFmpeg is unavailable");
         }
         Path log = Files.createTempFile(file.getParent(), "probe-", ".txt");
         try {
-            Process process = new ProcessBuilder(executable, "-hide_banner", "-i", file.toString())
-                    .redirectErrorStream(true)
+            List<String> command = new ArrayList<>(List.of(executable, "-hide_banner"));
+            command.addAll(LOCAL_AUDIO_INPUT);
+            command.addAll(List.of("-i", file.toAbsolutePath().toString()));
+            Process process = new ProcessBuilder(command).redirectErrorStream(true)
                     .redirectOutput(log.toFile())
                     .start();
             try {
@@ -394,29 +430,42 @@ public final class ServerAudioProxy {
             if (!Double.isFinite(seconds) || seconds <= 0) {
                 throw new IOException("Audio duration is invalid");
             }
-            if (seconds > MAX_UPLOADED_DURATION_SECONDS) {
+            if (!playlist && seconds > MAX_UPLOADED_DURATION_SECONDS) {
                 throw new IOException("Audio file is longer than 2 hours");
             }
-            return seconds;
+            int stream = output.indexOf("Stream #");
+            String format = stream < 0 ? output : output.substring(0, stream);
+            return new AudioProbe(seconds, audioTag(format, "title"), audioTag(format, "artist"));
         } finally {
             Files.deleteIfExists(log);
         }
     }
 
-    private static double uploadedDuration(Path file) throws IOException {
+    private static String audioTag(String metadata, String tag) {
+        Matcher match = Pattern.compile("(?im)^\\s*" + tag + "\\s*:\\s*([^\\r\\n]+)").matcher(metadata);
+        return match.find() ? match.group(1).strip() : "";
+    }
+
+    static double uploadedDuration(Path file) throws IOException {
         Double cached = UPLOADED_DURATIONS.get(file);
         if (cached != null) {
             return cached;
         }
-        double duration = validateAudioDuration(file);
+        double duration = probeAudio(file, AudioLibraryMedia.isPlaylist(file)).duration();
         UPLOADED_DURATIONS.put(file, duration);
         return duration;
     }
 
+    static void forgetAudioDuration(Path file) { UPLOADED_DURATIONS.remove(file); }
+
     private static double playbackOffsetSeconds(String sourceUrl, Path file) throws IOException {
+        return elapsedSeconds(sourceUrl, file) % uploadedDuration(file);
+    }
+
+    static double elapsedSeconds(String sourceUrl, Path file) throws IOException {
         long start = Files.getLastModifiedTime(file).toMillis();
         String query = URI.create(sourceUrl).getRawQuery();
-        if (query != null && query.startsWith("start=")) {
+        if (!AudioLibraryMedia.isPlaylist(file) && query != null && query.startsWith("start=")) {
             try {
                 long parsed = Long.parseLong(query.substring(6));
                 if (parsed > 0 && parsed <= System.currentTimeMillis()) {
@@ -425,7 +474,7 @@ public final class ServerAudioProxy {
             } catch (NumberFormatException ignored) {
             }
         }
-        return Math.max(0.0, (System.currentTimeMillis() - start) / 1000.0) % uploadedDuration(file);
+        return Math.max(0.0, (System.currentTimeMillis() - start) / 1000.0);
     }
 
     private static UUID contentId(Path file) throws IOException {
@@ -446,7 +495,7 @@ public final class ServerAudioProxy {
         }
     }
 
-    private static Path resolveUploadedAudio(String sourceUrl) {
+    static Path resolveUploadedAudio(String sourceUrl) {
         try {
             URI uri = URI.create(sourceUrl);
             if (!"radio-file".equalsIgnoreCase(uri.getScheme())) {
@@ -610,67 +659,75 @@ public final class ServerAudioProxy {
                 send(exchange, 422, "Invalid uploaded audio");
                 return;
             }
+            AudioLibraryMedia.Playback shuffled = null;
+            if (localFile != null && AudioLibraryMedia.shufflesEachPass(localFile)) {
+                try {
+                    shuffled = AudioLibraryMedia.shuffledPlayback(localFile, elapsedSeconds(sourceUrl, localFile));
+                } catch (IOException invalid) {
+                    send(exchange, 422, "Invalid shuffled playlist");
+                    return;
+                }
+            }
+
             Process process;
             try {
-                List<String> command = new ArrayList<>();
-                command.add(ffmpegExecutable);
-                command.add("-hide_banner");
-                command.add("-loglevel");
-                command.add("error");
-                if (localFile != null) {
-                    command.add("-stream_loop");
-                    command.add("-1");
-                    command.add("-ss");
-                    command.add(String.format(Locale.ROOT, "%.3f", seekSeconds));
-                }
-                command.add("-i");
-                command.add(localFile == null ? sourceUrl : localFile.toString());
-                command.add("-vn");
-                if (localFile != null) {
-                    // Looping after an input seek resets FFmpeg's timestamps. Rebuild a
-                    // continuous timeline and pace the output at normal playback speed.
-                    command.add("-af");
-                    command.add("asetpts=N/SR/TB,arealtime");
-                }
-                command.add("-c:a");
-                command.add("libmp3lame");
-                command.add("-f");
-                command.add("mp3");
-                command.add("-b:a");
-                command.add(bitrateKbps + "k");
-                command.add("-ac");
-                command.add("2");
-                command.add("-ar");
-                command.add(Integer.toString(PROXY_OUTPUT_SAMPLE_RATE_HZ));
-                command.add("pipe:1");
-                process = new ProcessBuilder(command)
-                        .redirectError(ProcessBuilder.Redirect.DISCARD)
-                        .start();
+                process = startStream(sourceUrl, localFile, bitrateKbps, seekSeconds, shuffled);
             } catch (IOException ex) {
                 Radio.LOGGER.warn("Audio proxy failed to spawn ffmpeg for {}: {}", sourceUrl, ex.getMessage());
                 send(exchange, 503, "ffmpeg unavailable");
                 return;
             }
 
-            exchange.getResponseHeaders().set("Content-Type", "audio/mpeg");
-            exchange.getResponseHeaders().set("Cache-Control", "no-store");
-            exchange.sendResponseHeaders(200, 0);
-            try (InputStream in = process.getInputStream(); OutputStream out = exchange.getResponseBody()) {
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = in.read(buffer)) >= 0) {
-                    if (read == 0) {
-                        continue;
+            try {
+                exchange.getResponseHeaders().set("Content-Type", "audio/mpeg");
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                exchange.sendResponseHeaders(200, 0);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    byte[] buffer = new byte[8192];
+                    while (true) {
+                        try (InputStream in = process.getInputStream()) {
+                            int read;
+                            while ((read = in.read(buffer)) >= 0) {
+                                if (read == 0) continue;
+                                out.write(buffer, 0, read);
+                                out.flush();
+                            }
+                        }
+                        if (shuffled == null || process.waitFor() != 0 || !Files.isRegularFile(localFile)) break;
+                        shuffled = AudioLibraryMedia.shuffledPlayback(localFile, shuffled.nextElapsed());
+                        process = startStream(sourceUrl, localFile, bitrateKbps, 0, shuffled);
                     }
-                    out.write(buffer, 0, read);
-                    out.flush();
                 }
             } catch (IOException ignored) {
+                // A listener can disconnect at any point in the stream.
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
             } finally {
-                if (process.isAlive()) {
-                    process.destroy();
-                }
+                if (process.isAlive()) process.destroy();
             }
+        }
+
+        private static Process startStream(String sourceUrl, Path localFile, int bitrateKbps, double seekSeconds,
+                                           AudioLibraryMedia.Playback shuffled) throws IOException {
+            List<String> command = new ArrayList<>(List.of(ffmpegExecutable, "-hide_banner", "-loglevel", "error"));
+            if (localFile != null) {
+                command.addAll(LOCAL_AUDIO_INPUT);
+                if (shuffled == null) command.addAll(List.of("-stream_loop", "-1"));
+                double seek = shuffled == null ? seekSeconds : shuffled.seekSeconds();
+                command.addAll(List.of("-ss", String.format(Locale.ROOT, "%.6f", seek)));
+            }
+            command.addAll(List.of("-i", localFile == null ? sourceUrl : localFile.toString(), "-vn"));
+            if (shuffled != null) {
+                command.addAll(List.of("-id3v2_version", "0", "-write_xing", "0"));
+            }
+            if (localFile != null) {
+                String filter = "asetpts=N/SR/TB";
+                if (shuffled != null) filter += ",atrim=duration=" + String.format(Locale.ROOT, "%.6f", shuffled.remainingSeconds());
+                command.addAll(List.of("-af", filter + ",arealtime"));
+            }
+            command.addAll(List.of("-c:a", "libmp3lame", "-f", "mp3", "-b:a", bitrateKbps + "k",
+                    "-ac", "2", "-ar", Integer.toString(PROXY_OUTPUT_SAMPLE_RATE_HZ), "pipe:1"));
+            return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         }
 
         private static void send(HttpExchange exchange, int status, String message) throws IOException {

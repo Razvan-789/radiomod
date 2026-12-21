@@ -60,6 +60,10 @@ public class DrmTransmitterBlockEntity extends BlockEntity {
     public String getServiceLabel() { return serviceLabel; }
     public String getShortLabel() { return shortLabel; }
     public String getTextMessage() { return textMessage; }
+    public String getBroadcastText() {
+        return textMessage.isBlank()
+                ? limit(com.radiomod.server.AudioLibraryMedia.nowPlaying(streamUrl), 256) : textMessage;
+    }
     public String getLic() { return lic; }
     @Nullable public BlockPos getAntennaPos() { return antennaPos; }
     public void setAntennaPos(@Nullable BlockPos pos) {

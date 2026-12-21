@@ -19,7 +19,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     private final List<AbstractWidget> ensembleControls = new ArrayList<>();
     private EditBox frequencyInput;
     private EditBox powerInput;
-    private EditBox ensembleIdInput;
     private EditBox tiiInput;
     private Button previousMuxButton;
     private Button nextMuxButton;
@@ -34,7 +33,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     private boolean ensemblePage;
     private String lastFrequencyText;
     private String lastPowerText;
-    private String lastEnsembleIdText;
     private String lastTiiText;
 
     public DabTransmitterScreen(DabTransmitterMenu menu, Inventory playerInventory, Component title) {
@@ -89,10 +87,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         rfControls.add(addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyPowerInput())
                 .bounds(applyX, top + 198, 52, 20).build()));
 
-        ensembleIdInput = input(left + 16, top + 108, 86, 16, "Ensemble ID", "Ensemble ID",
-                Integer.toString(menu.getEnsembleId()), true, false, 6);
-        ensembleControls.add(addRenderableWidget(Button.builder(Component.literal("Apply"), button -> applyEnsembleIdInput())
-                .bounds(left + 106, top + 106, 48, 20).build()));
         tiiInput = input(left + imageWidth - 142, top + 108, 62, 16, "TII code", "4 hex digits",
                 menu.getTiiCode(), false, false, 4);
         tiiInput.setFilter(value -> value.matches("(?i)[0-9a-f]{0,4}"));
@@ -136,7 +130,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         ensembleControls.add(unlinkServerButton);
         lastFrequencyText = frequencyInput.getValue();
         lastPowerText = powerInput.getValue();
-        lastEnsembleIdText = ensembleIdInput.getValue();
         lastTiiText = tiiInput.getValue();
         setPage(ensemblePage);
     }
@@ -206,7 +199,10 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
                 menu.hasAntennaConnected() ? "Antenna connected" : "Antenna missing", 16, 40,
                 menu.hasAntennaConnected());
         if (ensemblePage) {
-            graphics.drawString(font, "ENSEMBLE ID", 16, 91, TransmitterUi.ACCENT, false);
+            graphics.drawString(font, "MUX EiD", 16, 91, TransmitterUi.ACCENT, false);
+            graphics.drawString(font, menu.isServerLinked()
+                    ? String.format(java.util.Locale.ROOT, "%04X", menu.getEnsembleId()) + "  ·  Set on DAB Server"
+                    : "No multiplex linked", 16, 113, TransmitterUi.TEXT, false);
             graphics.drawString(font, "TII CODE", imageWidth - 142, 91, TransmitterUi.ACCENT, false);
             drawCardLabel(graphics, "MULTIPLEX", menu.isServerLinked()
                     ? fit(menu.getEnsembleName(), imageWidth / 2)
@@ -243,7 +239,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         super.containerTick();
         lastFrequencyText = syncInput(frequencyInput, lastFrequencyText, Integer.toString(menu.getFrequencyKhz()));
         lastPowerText = syncInput(powerInput, lastPowerText, Integer.toString(menu.getPowerW()));
-        lastEnsembleIdText = syncInput(ensembleIdInput, lastEnsembleIdText, Integer.toString(menu.getEnsembleId()));
         lastTiiText = syncInput(tiiInput, lastTiiText, menu.getTiiCode());
         previousMuxButton.active = ensemblePage && menu.isServerLinked();
         nextMuxButton.active = ensemblePage && menu.isServerLinked();
@@ -269,10 +264,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
                 applyPowerInput();
                 return true;
             }
-            if (ensembleIdInput.visible && ensembleIdInput.isFocused()) {
-                applyEnsembleIdInput();
-                return true;
-            }
             if (tiiInput.visible && tiiInput.isFocused()) {
                 applyTiiInput();
                 return true;
@@ -284,7 +275,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     private boolean isTextInputFocused() {
         return frequencyInput != null && frequencyInput.isFocused()
                 || powerInput != null && powerInput.isFocused()
-                || ensembleIdInput != null && ensembleIdInput.isFocused()
                 || tiiInput != null && tiiInput.isFocused();
     }
 
@@ -296,7 +286,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
 
     private void openPresets() {
         if (minecraft != null) {
-            applyEnsembleIdInput();
             applyTiiInput();
             minecraft.setScreen(new TransmitterPresetScreen(this, "DAB", menu::hasPreset, menu::presetLabel,
                     this::sendButton, this::resetFieldsAfterPresetLoad, DabTransmitterMenu.BUTTON_PRESET_SAVE_BASE,
@@ -305,9 +294,7 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     }
 
     private void resetFieldsAfterPresetLoad() {
-        ensembleIdInput.setValue(Integer.toString(menu.getEnsembleId()));
         tiiInput.setValue(menu.getTiiCode());
-        lastEnsembleIdText = ensembleIdInput.getValue();
         lastTiiText = tiiInput.getValue();
     }
 
@@ -331,16 +318,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
         }
     }
 
-    private void applyEnsembleIdInput() {
-        if (ensembleIdInput == null || ensembleIdInput.getValue().isEmpty()) {
-            return;
-        }
-        try {
-            sendButton(DabTransmitterMenu.encodeSetEnsembleIdButtonId(Integer.parseInt(ensembleIdInput.getValue())));
-        } catch (NumberFormatException ignored) {
-        }
-    }
-
     private void applyTiiInput() {
         if (tiiInput != null && tiiInput.getValue().matches("(?i)[0-9a-f]{4}")) {
             sendButton(DabTransmitterMenu.encodeSetTiiButtonId(Integer.parseInt(tiiInput.getValue(), 16)));
@@ -350,7 +327,6 @@ public class DabTransmitterScreen extends AbstractContainerScreen<DabTransmitter
     @Override public void onClose() {
         if (!frequencyInput.getValue().equals(lastFrequencyText)) applyFrequencyInput();
         if (!powerInput.getValue().equals(lastPowerText)) applyPowerInput();
-        if (!ensembleIdInput.getValue().equals(lastEnsembleIdText)) applyEnsembleIdInput();
         if (!tiiInput.getValue().equals(lastTiiText)) applyTiiInput();
         super.onClose();
     }

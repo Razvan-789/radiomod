@@ -1,6 +1,8 @@
 package com.radiomod.client.screen;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import com.radiomod.Config;
+import com.radiomod.Radio;
 import com.radiomod.network.RequestTiiMapPayload;
 import com.radiomod.network.SyncTiiMapPayload;
 import com.radiomod.network.SyncTiiMapPayload.Transmitter;
@@ -12,11 +14,14 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.joml.Vector3f;
 
 public final class TiiMapView implements AutoCloseable {
+    private static TiiMapView pinned;
+    private static final int PIN_HEIGHT = 96;
     interface Host {
         TiiMapView tiiMap();
         int tiiContainerId();
@@ -40,10 +45,73 @@ public final class TiiMapView implements AutoCloseable {
     private boolean dragging;
     private double dragX, dragZ;
     private int left, top, width, height;
+    private static final int SIDEBAR_WIDTH = 174;
+    private static final int SIDEBAR_GAP = 6;
+    private static final int SIDEBAR_ROW_TOP = 40;
+    private static final int SIDEBAR_ROW_HEIGHT = 18;
+    private static final int SIDEBAR_ROWS = 5;
+    private boolean sidebar;
 
     public static void receive(SyncTiiMapPayload payload) {
-        if (Minecraft.getInstance().screen instanceof Host host && host.tiiVisible()
+        if (payload.containerId() == RequestTiiMapPayload.PINNED_HUD) {
+            if (pinned != null) {
+                pinned.span = 0;
+                pinned.accept(payload);
+            }
+        } else if (Minecraft.getInstance().screen instanceof Host host && host.tiiVisible()
                 && host.tiiContainerId() == payload.containerId()) host.tiiMap().accept(payload);
+    }
+
+    static boolean isPinned() { return pinned != null; }
+
+    static void togglePin() {
+        if (pinned == null) pinned = new TiiMapView();
+        else clearPin();
+    }
+
+    public static void clearPin() {
+        if (pinned != null) pinned.close();
+        pinned = null;
+    }
+
+    private static int pinWidth(int guiWidth) {
+        return Math.clamp(guiWidth - 16, PIN_HEIGHT, 200);
+    }
+
+    public static void tickPin(Minecraft client) {
+        if (pinned == null) return;
+        if (client.player == null || !client.player.getInventory().contains(new ItemStack(Radio.DX3_RADIO_ITEM.get()))) {
+            clearPin();
+            return;
+        }
+        if (client.screen != null || client.isPaused()) return;
+        if (pinned.ticks++ % 20 == 0) {
+            int aspect = (int) Math.round(pinWidth(client.getWindow().getGuiScaledWidth()) * 1024.0 / PIN_HEIGHT);
+            PacketDistributor.sendToServer(new RequestTiiMapPayload(RequestTiiMapPayload.PINNED_HUD, 0, 0, -1, aspect));
+        }
+    }
+
+    public static int renderPin(GuiGraphics g, Minecraft client, int y) {
+        if (pinned == null || client.screen != null || y + PIN_HEIGHT + 22 > g.guiHeight()) return y;
+        int width = pinWidth(g.guiWidth()), left = g.guiWidth() - width - 8;
+        int accent = Config.DX3_THEME.get().accent();
+        g.fill(left, y, left + width, y + 16, PANEL);
+        String header = "DX3 · Map";
+        String reading = "";
+        if (pinned.state != null) {
+            if (pinned.state.fm()) reading = strength(pinned.state.signalDbuv());
+            else if (!pinned.state.ensemble().isBlank()) reading = "SNR " + db(pinned.state.snr());
+            if (pinned.state.fm()) header += " · FM";
+            else if (pinned.state.frequency() == 0) header += " · Tune to FM or DAB";
+            else if (pinned.state.transmitters().isEmpty()) header += " · No TII";
+            else if (!pinned.state.ensemble().isBlank()) header += " · " + pinned.state.ensemble();
+        }
+        int readingWidth = client.font.width(reading);
+        g.drawString(client.font, client.font.plainSubstrByWidth(header, width - 18 - readingWidth),
+                left + 6, y + 4, accent, false);
+        g.drawString(client.font, reading, left + width - 6 - readingWidth, y + 4, TEXT, false);
+        pinned.renderMap(g, client.font, left, y + 16, width, PIN_HEIGHT, accent, true);
+        return y + PIN_HEIGHT + 22;
     }
 
     void open() {
@@ -74,6 +142,10 @@ public final class TiiMapView implements AutoCloseable {
         if (state == null || state.frequency() != next.frequency() || !state.ensemble().equals(next.ensemble())) {
             scroll = 0;
             selected = -1;
+        }
+        if (state != null && state.fm() != next.fm()) {
+            span = tileSpan = 0;
+            dirty = true;
         }
         state = next;
         if (next.span() == 0) return;
@@ -120,6 +192,60 @@ public final class TiiMapView implements AutoCloseable {
     }
 
     void render(GuiGraphics g, Font font, int left, int top, int width, int height, int accent) {
+        sidebar = false;
+        renderMap(g, font, left, top, width, height, accent, false);
+    }
+
+    void renderWithSidebar(GuiGraphics g, Font font, int left, int top, int width, int height, int accent) {
+        sidebar = true;
+        renderMap(g, font, left, top, width - SIDEBAR_WIDTH - SIDEBAR_GAP, height, accent, false);
+        int panelX = left + this.width + SIDEBAR_GAP;
+        g.fill(panelX, top, panelX + SIDEBAR_WIDTH, top + height, PANEL);
+        boolean fm = state != null && state.fm();
+        g.drawString(font, fm ? "FM TRANSMITTERS" : "TII TRANSMITTERS", panelX + 6, top + 6, accent, false);
+        if (state == null || span == 0) return;
+        if (fm) {
+            String frequency = String.format(Locale.ROOT, "%.3f MHz", state.frequency() / 1000.0);
+            g.drawString(font, frequency + " · " + strength(state.signalDbuv()), panelX + 6, top + 18, TEXT, false);
+            g.drawString(font, "Station     RDS BER      Strength", panelX + 6, top + 29, DIM, false);
+        } else {
+            String ensemble = state.ensemble().isBlank() ? "DAB ensemble" : state.ensemble();
+            g.drawString(font, font.plainSubstrByWidth(ensemble, SIDEBAR_WIDTH - 12), panelX + 6, top + 18, TEXT, false);
+        }
+        if (!fm && state.frequency() != 0) {
+            String channel = DabChannel.byIndex(DabChannel.nearestIndexForFrequencyKhz(state.frequency())).label();
+            String info = String.format(Locale.ROOT, "%s · %.3f MHz · EId %04X",
+                    channel, state.frequency() / 1000.0, state.eid());
+            g.drawString(font, info, panelX + 6, top + 29, DIM, false);
+        }
+        List<Transmitter> transmitters = state.transmitters();
+        if (transmitters.isEmpty()) {
+            g.drawString(font, fm ? "No FM signal detected" : state.frequency() == 0 ? "Tune to FM or DAB" : "No TII signals detected",
+                    panelX + 6, top + SIDEBAR_ROW_TOP, DIM, false);
+            return;
+        }
+        scroll = Math.clamp(scroll, 0, Math.max(0, transmitters.size() - SIDEBAR_ROWS));
+        for (int i = scroll; i < Math.min(transmitters.size(), scroll + SIDEBAR_ROWS); i++) {
+            Transmitter tx = transmitters.get(i);
+            int y = top + SIDEBAR_ROW_TOP + (i - scroll) * SIDEBAR_ROW_HEIGHT;
+            if (selected == i) g.fill(panelX + 2, y, panelX + SIDEBAR_WIDTH - 2, y + SIDEBAR_ROW_HEIGHT, 0xFF35465A);
+            g.drawString(font, font.plainSubstrByWidth(tx.code(), 47), panelX + 6, y + 1, TEXT, false);
+            g.drawString(font, fm ? ber(tx.rdsBer()) : db(tx.relativeDb()) + " rel.", panelX + 55, y + 1, DIM, false);
+            String value = fm ? strength(tx.signalDbuv()) : db(tx.snr());
+            g.drawString(font, value, panelX + SIDEBAR_WIDTH - 6 - font.width(value), y + 1, signalColor(tx.snr()), false);
+            double dx = tx.position().x - state.receiver().x, dz = tx.position().z - state.receiver().z;
+            int bearing = Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(dx, -dz))), 360);
+            String detail = String.format(Locale.ROOT, "%.1f km / %d°  %s",
+                    Math.hypot(dx, dz) * state.kilometersPerBlock(), bearing, tx.location());
+            g.drawString(font, font.plainSubstrByWidth(detail, SIDEBAR_WIDTH - 12), panelX + 6, y + 10, DIM, false);
+        }
+        g.pose().pushPose();
+        g.pose().translate(panelX, top, 0);
+        if (!fm) histogram(g, font, transmitters, height, accent);
+        g.pose().popPose();
+    }
+
+    private void renderMap(GuiGraphics g, Font font, int left, int top, int width, int height, int accent, boolean hud) {
         this.left = left;
         this.top = top;
         this.width = width;
@@ -132,19 +258,18 @@ public final class TiiMapView implements AutoCloseable {
         g.pose().pushPose();
         g.pose().translate(left, top, 0);
         // Keep terrain and markers inside the map while panning.
+        var pose = g.pose().last().pose();
+        Vector3f corner = pose.transformPosition(0, 0, 0, new Vector3f());
+        Vector3f opposite = pose.transformPosition(width, height, 0, new Vector3f());
+        g.enableScissor((int) Math.floor(corner.x), (int) Math.floor(corner.y),
+                (int) Math.ceil(opposite.x), (int) Math.ceil(opposite.y));
         double pixelScale = height / (double) span;
         if (textureId != null && tileSpan > 0) {
             int tileWidth = (int) Math.round(tileHorizontalSpan * pixelScale);
             int tileHeight = (int) Math.round(tileSpan * pixelScale);
             int imageX = (int) Math.round((tileX - (double) x) * pixelScale);
             int imageZ = (int) Math.round((tileZ - (double) z) * pixelScale);
-            var pose = g.pose().last().pose();
-            Vector3f corner = pose.transformPosition(0, 0, 0, new Vector3f());
-            Vector3f opposite = pose.transformPosition(width, height, 0, new Vector3f());
-            g.enableScissor((int) Math.floor(corner.x), (int) Math.floor(corner.y),
-                    (int) Math.ceil(opposite.x), (int) Math.ceil(opposite.y));
             g.blit(textureId, imageX, imageZ, tileWidth, tileHeight, 0, 0, COLUMNS, ROWS, COLUMNS, ROWS);
-            g.disableScissor();
         }
         Vec3 receiver = state.receiver();
         int rx = (int) Math.round((receiver.x - x) * pixelScale);
@@ -156,8 +281,15 @@ public final class TiiMapView implements AutoCloseable {
             int mz = (int) Math.round((tx.position().z - z) * pixelScale);
             int color = signalColor(tx.snr());
             line(g, rx, rz, mx, mz, color, width, height);
+            if (hud) {
+                g.fill(mx - 2, mz - 2, mx + 3, mz + 3, color);
+                String reading = state.fm() ? strength(tx.signalDbuv()) : db(tx.snr());
+                g.drawCenteredString(font, reading, Math.clamp(mx, font.width(reading) / 2, width - font.width(reading) / 2),
+                        mz - 12, TEXT);
+                continue;
+            }
             if (mx < 22 || mx >= width - 22 || mz < 12 || mz >= height - 19) continue;
-            String value = db(tx.snr());
+            String value = state.fm() ? strength(tx.signalDbuv()) : db(tx.snr());
             int chip = Math.max(font.width(tx.code()), font.width(value)) / 2 + 5;
             g.fill(mx - chip, mz - 10, mx + chip, mz + 11, i == selected ? PANEL : color);
             g.drawCenteredString(font, tx.code(), mx, mz - 8, TEXT);
@@ -168,8 +300,11 @@ public final class TiiMapView implements AutoCloseable {
             g.fill(rx - 2, rz - 2, rx + 3, rz + 3, accent);
         }
 
-        table(g, font, transmitters, receiver, width, height, accent);
-        histogram(g, font, transmitters, height, accent);
+        g.disableScissor();
+        if (!sidebar && !hud) {
+            table(g, font, transmitters, receiver, width, height, accent);
+            histogram(g, font, transmitters, height, accent);
+        }
         g.pose().popPose();
     }
 
@@ -256,23 +391,38 @@ public final class TiiMapView implements AutoCloseable {
     }
 
     private static String db(double value) { return String.format(Locale.ROOT, "%.1f dB", value); }
+    private static String strength(double value) { return String.format(Locale.ROOT, "%.1f dBµV", value); }
+    private static String ber(int value) { return value < 0 ? "—" : value + "%"; }
 
     boolean click(double mouseX, double mouseY, int button) {
-        if (button != 0 || !contains(mouseX, mouseY)) return false;
+        if (button != 0) return false;
+        if (inSidebar(mouseX, mouseY) && state != null && span != 0) {
+            double rowOffset = mouseY - top - SIDEBAR_ROW_TOP;
+            if (rowOffset >= 0 && rowOffset < SIDEBAR_ROWS * SIDEBAR_ROW_HEIGHT) {
+                int index = scroll + (int) rowOffset / SIDEBAR_ROW_HEIGHT;
+                if (index < state.transmitters().size()) selectTransmitter(index);
+            }
+            return true;
+        }
+        if (!contains(mouseX, mouseY) || span == 0) return false;
         int row = ((int) mouseY - top - 41) / 13;
-        if (state != null && mouseX >= left + width - Math.min(width - 18, 336) - 8
+        if (!sidebar && state != null && mouseX >= left + width - Math.min(width - 18, 336) - 8
                 && mouseY >= top + 41 && row < visibleRows(height) && scroll + row < state.transmitters().size()) {
-            selected = scroll + row;
-            var point = state.transmitters().get(selected).position();
-            x = (int) Math.floor(point.x - span * aspect() / 2);
-            z = (int) Math.floor(point.z - span / 2.0);
-            dirty = true;
+            selectTransmitter(scroll + row);
             return true;
         }
         dragX = x;
         dragZ = z;
         dragging = true;
         return true;
+    }
+
+    private void selectTransmitter(int index) {
+        selected = index;
+        var point = state.transmitters().get(index).position();
+        x = (int) Math.floor(point.x - span * aspect() / 2);
+        z = (int) Math.floor(point.z - span / 2.0);
+        dirty = true;
     }
 
     boolean drag(double dx, double dy, int button) {
@@ -293,8 +443,14 @@ public final class TiiMapView implements AutoCloseable {
     }
 
     boolean scroll(double mouseX, double mouseY, double amount) {
-        if (!contains(mouseX, mouseY) || span == 0 || amount == 0) return false;
-        if (state != null && mouseX >= left + width - Math.min(width - 18, 336) - 8 && mouseY < top + 132
+        if (span == 0 || amount == 0) return false;
+        if (inSidebar(mouseX, mouseY) && state != null) {
+            scroll = Math.clamp(scroll - (int) Math.signum(amount), 0,
+                    Math.max(0, state.transmitters().size() - SIDEBAR_ROWS));
+            return true;
+        }
+        if (!contains(mouseX, mouseY)) return false;
+        if (!sidebar && state != null && mouseX >= left + width - Math.min(width - 18, 336) - 8 && mouseY < top + 132
                 && state.transmitters().size() > visibleRows(height)) {
             scroll = Math.clamp(scroll - (int) Math.signum(amount), 0,
                     state.transmitters().size() - visibleRows(height));
@@ -318,6 +474,11 @@ public final class TiiMapView implements AutoCloseable {
 
     private double aspect() {
         return Math.clamp(width / (double) height, 1, 4);
+    }
+
+    private boolean inSidebar(double mx, double my) {
+        int panelX = left + width + SIDEBAR_GAP;
+        return sidebar && mx >= panelX && mx < panelX + SIDEBAR_WIDTH && my >= top && my < top + height;
     }
 
     private boolean contains(double mx, double my) {

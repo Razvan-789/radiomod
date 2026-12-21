@@ -29,7 +29,7 @@ import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 
-/** Loaded-entity ADS-B contacts and height-limited digital reception. */
+/** Loaded-entity ADS-B contacts and terrain-aware digital reception. */
 public final class AdsbReception {
     private static final int FREQUENCY_KHZ = 1_090_000;
     public static final double MAX_RANGE_KM = 280.0;
@@ -58,14 +58,6 @@ public final class AdsbReception {
         }
     }
 
-    /** Each end contributes equally; two high sites reach 280 mod km at Y=640. */
-    public static double rangeKm(double transmitterY) {
-        double altitude = Math.max(62, Math.min(1024, transmitterY));
-        return 4 + (MAX_RANGE_KM - 4) * Math.min(1, (altitude - 62) / (640 - 62));
-    }
-    public static double rangeKm(double transmitterY, double receiverY) {
-        return (rangeKm(transmitterY) + rangeKm(receiverY)) / 2.0;
-    }
     public static List<Contact> receive(AdsbReceiverBlockEntity receiver) {
         if (!(receiver.getLevel() instanceof ServerLevel level)) return List.of();
         List<BlockPos> linkedServers = AdsbServerNetwork.get(level).stream()
@@ -94,7 +86,7 @@ public final class AdsbReception {
             Vec3 source = broadcast.position();
             double distanceKm = Math.hypot(source.x - position.x, source.z - position.z)
                     * Config.getKilometersPerBlock();
-            double rangeKm = rangeKm(source.y, position.y);
+            double rangeKm = MAX_RANGE_KM;
             if (distanceKm > rangeKm) continue;
             double snr = 24 * (1 - Math.pow(distanceKm / rangeKm, 1.35))
                     - Math.min(12, overhead * 1.5);
@@ -109,7 +101,7 @@ public final class AdsbReception {
                 .thenComparing(Contact::identifier, String.CASE_INSENSITIVE_ORDER));
         return List.copyOf(contacts.subList(0, Math.min(64, contacts.size())));
     }
-    /** A server's height and shelter change how well its linked receiver contributes to the network. */
+    /** A server's shelter change how well its linked receiver contributes to the network. */
     private static List<Contact> receive(AdsbReceiverBlockEntity receiver, BlockPos serverPos) {
         if (!(receiver.getLevel() instanceof ServerLevel level) || !receiver.hasAntennaConnected()) return List.of();
         BlockPos antenna = receiver.getAntennaPos();
@@ -118,14 +110,11 @@ public final class AdsbReception {
         int overhead = SignalMath.countOverheadBlocks(level, center);
         int serverOverhead = serverPos == null ? 0
                 : SignalMath.countOverheadBlocks(level, Vec3.atCenterOf(serverPos));
-        double heightBonusKm = serverPos == null ? 0
-                : 30.0 * Math.max(0, Math.min(1, (serverPos.getY() - 64.0) / 256.0));
         List<Contact> contacts = new ArrayList<>();
         for (Broadcast broadcast : broadcasts(level)) {
             Vec3 source = broadcast.position();
             double distanceKm = Math.hypot(source.x - center.x, source.z - center.z) / blocksPerKm;
-            double rangeKm = Math.max(1, Math.min(MAX_RANGE_KM,
-                    rangeKm(source.y, center.y) + heightBonusKm - serverOverhead * 1.25));
+            double rangeKm = Math.max(1, MAX_RANGE_KM - serverOverhead * 1.25);
             if (distanceKm > rangeKm) continue;
             double antennaGain = SignalMath.linkedAntennaGainDb(level, antenna, receiver.getBlockPos(), source);
             double snr = 24 * (1 - Math.pow(distanceKm / rangeKm, 1.35))

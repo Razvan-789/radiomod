@@ -100,7 +100,7 @@ public class RadioDisplayBlockEntity extends BlockEntity {
 
     private static DisplayData drmData(DrmReception.Sample sample) {
         return new DisplayData(sample.transmitter().getServiceLabel(),
-                sample.transmitter().getTextMessage(), "", "", "DRM",
+                sample.transmitter().getBroadcastText(), "", "", "DRM",
                 Math.round(sample.signalDbuv() * 10) / 10.0,
                 Math.max(0, Math.min(5, (int) ((sample.signalDbuv() - 5) / 12) + 1)), new int[0]);
     }

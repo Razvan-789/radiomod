@@ -14,7 +14,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 public final class SignalMath {
-    private static final double ORBIT_HORIZON_RADIUS_BLOCKS = 64_000;
     public static final int FM_MIN_FREQUENCY_KHZ = 65_000;
     public static final int FM_MAX_FREQUENCY_KHZ = 108_000;
     private static final int MIN_FREQUENCY_KHZ = 50_000;
@@ -97,13 +96,11 @@ public final class SignalMath {
 
     static double calculateOrbitalFmDbuv(int powerW, boolean antenna, int transmitterKhz, int tunedKhz,
                                           Vec3 source, Vec3 receiver, int overhead, boolean underwater,
-                                          double additionalLoss) {
+                                          double additionalLoss, boolean downlink) {
         double height = source.y - receiver.y;
-        if (height <= 0) return -120;
         double horizontal = Math.hypot(source.x - receiver.x, source.z - receiver.z);
-        // A higher satellite clears a larger horizon, while full slant range still costs signal.
-        double reach = Math.sqrt(2 * ORBIT_HORIZON_RADIUS_BLOCKS * height + height * height);
-        double horizonLoss = 30 * Math.pow(horizontal / reach, 4);
+        if (downlink && (height <= 0 || !withinSatelliteFootprint(source, receiver))) return -120;
+        double horizonLoss = downlink ? 12 * Math.pow(horizontal / satelliteRadius(source.y), 4) : 0;
         double distanceKm = Math.max(1, source.distanceTo(receiver) / 1000.0
                 * (Config.getKilometersPerBlock() / Config.BROADCAST_REFERENCE_KM_PER_BLOCK));
         double freeSpaceLoss = 32.44 + 20 * Math.log10(transmitterKhz / 1000.0) + 20 * Math.log10(distanceKm);
@@ -113,6 +110,14 @@ public final class SignalMath {
         signal -= Math.min(MAX_OVERHEAD_ATTENUATION_DB, Math.max(0, overhead) * OVERHEAD_BLOCK_ATTENUATION_DB);
         if (underwater) signal -= FM_UNDERWATER_LOSS_DB;
         return applyWeakSignalCurve(signal + calculateWeakSignalInstabilityDb(signal, receiver));
+    }
+
+    static double satelliteRadius(double altitude) {
+        return Math.max(0, altitude) * 6;
+    }
+
+    static boolean withinSatelliteFootprint(Vec3 source, Vec3 receiver) {
+        return Math.hypot(source.x - receiver.x, source.z - receiver.z) <= satelliteRadius(source.y);
     }
 
     public static double calculateDabSignalDbuv(

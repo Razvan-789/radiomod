@@ -12,7 +12,8 @@ import net.minecraft.world.phys.Vec3;
 
 public record SyncTiiMapPayload(int containerId, String dimension, Vec3 receiver, int frequency,
                                 String ensemble, int eid, double snr, double kilometersPerBlock,
-                                List<Transmitter> transmitters, int x, int z, int span, int horizontalSpan, short[] heights)
+                                boolean fm, double signalDbuv, List<Transmitter> transmitters,
+                                int x, int z, int span, int horizontalSpan, short[] heights)
         implements CustomPacketPayload {
     public static final int COLUMNS = 320;
     public static final int ROWS = 160;
@@ -21,7 +22,8 @@ public record SyncTiiMapPayload(int containerId, String dimension, Vec3 receiver
     public static final int MIN_SPAN = 128;
     public static final int MAX_SPAN = 32768;
 
-    public record Transmitter(String code, String location, Vec3 position, double relativeDb, double snr) { }
+    public record Transmitter(String code, String location, Vec3 position, double relativeDb, double snr,
+                              double signalDbuv, int rdsBer) { }
 
     public static final Type<SyncTiiMapPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(Radio.MODID, "sync_tii_map"));
@@ -37,6 +39,8 @@ public record SyncTiiMapPayload(int containerId, String dimension, Vec3 receiver
         buf.writeInt(data.eid);
         buf.writeDouble(data.snr);
         buf.writeDouble(data.kilometersPerBlock);
+        buf.writeBoolean(data.fm);
+        if (data.fm) buf.writeDouble(data.signalDbuv);
         buf.writeByte(data.transmitters.size());
         for (Transmitter tx : data.transmitters) {
             ByteBufCodecs.stringUtf8(16).encode(buf, tx.code);
@@ -44,6 +48,10 @@ public record SyncTiiMapPayload(int containerId, String dimension, Vec3 receiver
             vector(buf, tx.position);
             buf.writeDouble(tx.relativeDb);
             buf.writeDouble(tx.snr);
+            if (data.fm) {
+                buf.writeDouble(tx.signalDbuv);
+                buf.writeByte(tx.rdsBer);
+            }
         }
         buf.writeInt(data.x);
         buf.writeInt(data.z);
@@ -61,18 +69,21 @@ public record SyncTiiMapPayload(int containerId, String dimension, Vec3 receiver
         int eid = buf.readInt();
         double snr = buf.readDouble();
         double kilometers = buf.readDouble();
+        boolean fm = buf.readBoolean();
+        double signal = fm ? buf.readDouble() : Double.NaN;
         int count = buf.readUnsignedByte();
         if (count > MAX_TRANSMITTERS) throw new IllegalArgumentException("Invalid TII count");
         List<Transmitter> transmitters = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             transmitters.add(new Transmitter(ByteBufCodecs.stringUtf8(16).decode(buf),
-                    ByteBufCodecs.stringUtf8(64).decode(buf), vector(buf), buf.readDouble(), buf.readDouble()));
+                    ByteBufCodecs.stringUtf8(64).decode(buf), vector(buf), buf.readDouble(), buf.readDouble(),
+                    fm ? buf.readDouble() : Double.NaN, fm ? buf.readByte() : -1));
         }
         int x = buf.readInt(), z = buf.readInt(), span = buf.readInt(), horizontalSpan = buf.readInt();
         short[] heights = new short[span == 0 ? 0 : COLUMNS * ROWS];
         for (int i = 0; i < heights.length; i++) heights[i] = buf.readShort();
         return new SyncTiiMapPayload(id, dimension, receiver, frequency, ensemble, eid, snr, kilometers,
-                List.copyOf(transmitters), x, z, span, horizontalSpan, heights);
+                fm, signal, List.copyOf(transmitters), x, z, span, horizontalSpan, heights);
     }
 
     private static void vector(ByteBuf buf, Vec3 point) {

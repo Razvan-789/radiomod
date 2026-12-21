@@ -1,6 +1,19 @@
 package com.radiomod.menu;
 
 import com.radiomod.Radio;
+import com.radiomod.blockentity.DabTransmitterBlockEntity;
+import com.radiomod.network.SyncDabTiiEditorPayload;
+import com.radiomod.network.TabletMapPayloads;
+import com.radiomod.server.TabletMaps;
+import com.radiomod.signal.SignalNetwork;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.network.PacketDistributor;
 import com.radiomod.blockentity.DabServerBlockEntity;
 import com.radiomod.blockentity.DabServerBlockEntity.DabEnsembleDefinition;
 import com.radiomod.blockentity.DabServerBlockEntity.DabStationDefinition;
@@ -226,6 +239,7 @@ public class DabServerMenu extends AbstractContainerMenu {
         return true;
     }
 
+    private final DataSlot ensembleId = addDataSlot(DataSlot.standalone());
     private final DataSlot spiRate = addDataSlot(DataSlot.standalone());
     private final DataSlot spiEc = addDataSlot(DataSlot.standalone());
     private final DataSlot serviceVersion = addDataSlot(DataSlot.standalone());
@@ -240,6 +254,7 @@ public class DabServerMenu extends AbstractContainerMenu {
 
     public int encodingSaveResult() { return encodingSaveResult.get(); }
 
+    public int ensembleId() { return ensembleId.get() & 0xFFFF; }
     public int spiRate() { return spiRate.get(); }
     public int spiEc() { return spiEc.get(); }
     public int serviceVersion() { return serviceVersion.get(); }
@@ -249,20 +264,104 @@ public class DabServerMenu extends AbstractContainerMenu {
     public String motLogoUrl() { return readString(motLogoLength, motLogo); }
     public String logoUrl() { return readString(logoLength, logo); }
 
+    private SyncDabTiiEditorPayload tiiEditor;
+    private TabletMapPayloads.View tiiTerrain;
+    private int lastTiiTerrainTick = -20, lastTiiQueryTick = -20;
+    private UUID cachedTiiMux;
+    private long cachedTiiRevision = Long.MIN_VALUE;
+    private List<SyncDabTiiEditorPayload.Transmitter> cachedTiiTransmitters = List.of();
+
+    public SyncDabTiiEditorPayload tiiEditor() { return tiiEditor; }
+    public void setTiiEditor(SyncDabTiiEditorPayload value) { tiiEditor = value; }
+    public TabletMapPayloads.View tiiTerrain() { return tiiTerrain; }
+    public void setTiiTerrain(TabletMapPayloads.View value) { tiiTerrain = value; }
+
+    private boolean canEditTii(ServerPlayer player) {
+        return owner == player && blockEntity != null && !blockEntity.isRemoved()
+                && blockEntity.getLevel() == player.level()
+                && player.position().distanceToSqr(Vec3.atCenterOf(blockEntity.getBlockPos())) <= 64
+                && player.mayInteract(player.level(), blockEntity.getBlockPos())
+                && getMode() != MODE_STATION_DETAIL && blockEntity.getEnsembleCount() > 0;
+    }
+
+    public void requestTiiTerrain(ServerPlayer player, TabletMapPayloads.Request request) {
+        if (!canEditTii(player) || request.transmitters() || request.coverage() != null
+                || !player.level().dimension().location().toString().equals(request.dimension())
+                || player.tickCount - lastTiiTerrainTick < 8) return;
+        lastTiiTerrainTick = player.tickCount;
+        TabletMaps.send(player, request);
+    }
+
+    private void tiiAction(String action, String value) {
+        if (!(owner instanceof ServerPlayer player) || !canEditTii(player)) return;
+        int index = selectedEnsembleSlot.get();
+        if (index < 0 || index >= blockEntity.getEnsembleCount()) return;
+        var mux = blockEntity.getEnsemble(index);
+        var level = player.serverLevel();
+        String status = "";
+        if (action.equals("tii_list")) {
+            if (player.tickCount - lastTiiQueryTick < 10) return;
+            lastTiiQueryTick = player.tickCount;
+        } else {
+            String[] fields = value.split("\n", -1);
+            if (fields.length != 3 || !fields[0].equals(mux.id().toString())
+                    || !fields[2].matches("(?i)[0-9a-f]{4}")) return;
+            BlockPos pos;
+            try {
+                pos = BlockPos.of(Long.parseLong(fields[1]));
+            } catch (NumberFormatException ignored) {
+                return;
+            }
+            if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof DabTransmitterBlockEntity tx
+                    && tx.resolveLinkedMux() == mux) {
+                tx.setTiiCode(fields[2]);
+                status = "TII saved";
+            } else {
+                status = "Transmitter unavailable or linked to a different MUX";
+                cachedTiiRevision = Long.MIN_VALUE;
+            }
+        }
+        long revision = SignalNetwork.revision(level);
+        if (!mux.id().equals(cachedTiiMux) || revision != cachedTiiRevision) {
+            var transmitters = new ArrayList<SyncDabTiiEditorPayload.Transmitter>();
+            for (BlockPos pos : SignalNetwork.getTransmitters(level).stream().sorted().toList()) {
+                if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof DabTransmitterBlockEntity tx
+                        && tx.resolveLinkedMux() == mux) {
+                    transmitters.add(new SyncDabTiiEditorPayload.Transmitter(pos, tx.getSiteName(),
+                            tx.getFrequencyKhz(), tx.getTiiCode()));
+                    if (transmitters.size() >= SyncDabTiiEditorPayload.MAX_TRANSMITTERS) break;
+                }
+            }
+            transmitters.sort(Comparator.comparing(SyncDabTiiEditorPayload.Transmitter::site,
+                    String.CASE_INSENSITIVE_ORDER).thenComparing(SyncDabTiiEditorPayload.Transmitter::pos));
+            cachedTiiTransmitters = List.copyOf(transmitters);
+            cachedTiiMux = mux.id();
+            cachedTiiRevision = revision;
+        }
+        PacketDistributor.sendToPlayer(player, new SyncDabTiiEditorPayload(containerId, mux.id(),
+                cachedTiiTransmitters, status));
+    }
+
     public void applyAction(String action, String value) {
         if (blockEntity == null) {
             return;
         }
+        if (action.equals("tii_list") || action.equals("tii_set")) {
+            tiiAction(action, value);
+            return;
+        }
         int ensembleIndex = selectedEnsembleSlot.get();
-        if (action.equals("set_spi") || action.equals("set_service_encoding")) {
+        if (action.equals("set_mux_encoding") || action.equals("set_service_encoding")) {
             boolean saved = false;
             try {
                 String[] parts = value.split("\\n", 6);
                 var corrections = com.radiomod.signal.DabErrorCorrection.values();
                 if (ensembleIndex < 0 || ensembleIndex >= blockEntity.getEnsembleCount()) {
                     saved = false;
-                } else if (action.equals("set_spi") && parts.length == 2) {
-                    saved = blockEntity.configureSpi(ensembleIndex, Integer.parseInt(parts[0]), corrections[Integer.parseInt(parts[1])]);
+                } else if (action.equals("set_mux_encoding") && parts.length == 3 && parts[2].matches("(?i)[0-9a-f]{4}")
+                        && getMode() != MODE_STATION_DETAIL) {
+                    saved = blockEntity.configureMux(ensembleIndex, Integer.parseInt(parts[2], 16),
+                            Integer.parseInt(parts[0]), corrections[Integer.parseInt(parts[1])]);
                 } else if (action.equals("set_service_encoding") && (parts.length == 5 || parts.length == 6)
                         && getMode() == MODE_STATION_DETAIL && blockEntity.getStationCount(ensembleIndex) > 0) {
                     int flags = Integer.parseInt(parts[3]);
@@ -406,6 +505,20 @@ public class DabServerMenu extends AbstractContainerMenu {
 
     public int getSelectedStationIndex() {
         return selectedStationSlot.get();
+    }
+
+    public void uploadLogo(ServerPlayer player, com.radiomod.network.DabLogoPayload upload) {
+        if (owner != player || !matchesUploadTarget(upload.ensemble(), upload.service(), upload.sid())
+                || blockEntity.isRemoved() || blockEntity.getLevel() != player.level()
+                || player.position().distanceToSqr(Vec3.atCenterOf(blockEntity.getBlockPos())) > 64
+                || !player.mayInteract(player.level(), blockEntity.getBlockPos())) return;
+        try {
+            String reference = com.radiomod.server.DabLogoStorage.store(upload.png());
+            PacketDistributor.sendToPlayer(player,
+                    new com.radiomod.network.DabLogoPayload.Result(containerId, upload.mot(), reference));
+        } catch (java.io.IOException | RuntimeException invalid) {
+            player.displayClientMessage(net.minecraft.network.chat.Component.literal("Could not save the uploaded logo"), false);
+        }
     }
 
     public boolean matchesUploadTarget(int ensembleIndex, int stationIndex, String sid) {
@@ -621,6 +734,7 @@ public class DabServerMenu extends AbstractContainerMenu {
         muxCapacitySlot.set(DabServerBlockEntity.MUX_CAPACITY_UNITS);
         muxUsedSlot.set(blockEntity.getMuxUsedUnits(ensembleIndex));
         var artworkMux = ensemble;
+        ensembleId.set(artworkMux.ensembleId());
         spiRate.set(artworkMux.spiRate());
         spiEc.set(artworkMux.spiProtection().ordinal());
         if (!artworkMux.stations().isEmpty()) {

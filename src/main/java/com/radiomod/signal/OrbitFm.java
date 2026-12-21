@@ -6,8 +6,10 @@ import com.radiomod.blockentity.DirectionalAntennaBlockEntity;
 import com.radiomod.blockentity.LoopAntennaBlockEntity;
 import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.blockentity.YagiAntennaBlockEntity;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +24,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.phys.Vec3;
@@ -31,6 +34,7 @@ import net.neoforged.fml.ModList;
 public final class OrbitFm extends SavedData {
     static final ResourceKey<Level> ORBIT = ResourceKey.create(Registries.DIMENSION,
             ResourceLocation.fromNamespaceAndPath("karman", "orbit"));
+    static final int DEFAULT_ENTRY_Y = 1_000;
     private final Map<UUID, Broadcast> broadcasts = new LinkedHashMap<>();
     private List<Broadcast> cachedBroadcasts = List.of();
     private Object observedContainer;
@@ -42,6 +46,29 @@ public final class OrbitFm extends SavedData {
 
     public static boolean isOrbit(Level level) { return level.dimension().equals(ORBIT) && enabled(); }
 
+    static int entryY() {
+        if (enabled() && KarmanConfigAccess.ENTRY_Y != null) {
+            try {
+                return (int) KarmanConfigAccess.ENTRY_Y.invoke(null);
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // Older Karman versions may not expose the configured height.
+            }
+        }
+        return DEFAULT_ENTRY_Y;
+    }
+
+    private static final class KarmanConfigAccess {
+        private static final Method ENTRY_Y = findEntryY();
+
+        private static Method findEntryY() {
+            try {
+                return Class.forName("ro.lucasbele.karman.KarmanConfig").getMethod("orbitEntryY");
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
+        }
+    }
+
     public static boolean avoidsChunkTickets(Level level, BlockPos pos) {
         return enabled() && (level.dimension().equals(ORBIT) || MovingRadioPositions.isOnContraption(level, pos));
     }
@@ -52,30 +79,7 @@ public final class OrbitFm extends SavedData {
     }
 
     public static List<? extends TransmitterBlockEntity> broadcasts(Level level) {
-        if (!(level instanceof ServerLevel ground) || !ground.dimension().equals(Level.OVERWORLD)
-                || !enabled() || ground.getServer().getLevel(ORBIT) == null)
-            return List.of();
-        OrbitFm state = get(ground.getServer());
-        if (state.cachedBroadcasts == null) state.cachedBroadcasts = List.copyOf(state.broadcasts.values());
-        return state.cachedBroadcasts;
-    }
-
-    public static void tick(MinecraftServer server) {
-        if (!enabled()) return;
-        ServerLevel orbit = server.getLevel(ORBIT);
-        if (orbit == null) return;
-        OrbitFm state = get(server);
-        if (server.getTickCount() % 10 == 0) state.refreshStationary(orbit);
-        if (!MovingRadioPositions.available() || state.unavailable) return;
-        Object container = MovingRadioPositions.plotContainer(orbit);
-        if (container == null) return;
-        if (container != state.observedContainer) {
-            state.observedContainer = container;
-            MovingRadioPositions.observePlotRemoval(container, (subLevel, unloading) ->
-                    state.onPlotRemoved(orbit, subLevel, unloading));
-        }
-        // The unload observer captures the exact final pose. Periodic sampling updates live reception.
-        if (server.getTickCount() % 10 == 0) state.refresh(orbit, container);
+        return List.of();
     }
 
     private void refreshStationary(ServerLevel orbit) {
@@ -87,7 +91,8 @@ public final class OrbitFm extends SavedData {
             var antennaChunk = antennaPos == null ? null
                     : orbit.getChunkSource().getChunkNow(antennaPos.getX() >> 4, antennaPos.getZ() >> 4);
             var linked = antennaChunk == null ? null : antennaChunk.getBlockEntities().get(antennaPos);
-            saveBroadcast(orbit, tx, linked instanceof AntennaBlockEntity antenna ? antenna : null, null);
+            saveBroadcast(orbit, tx, linked instanceof AntennaBlockEntity antenna ? antenna : null,
+                    null, antennaChunk != null);
         }
     }
 
@@ -113,8 +118,10 @@ public final class OrbitFm extends SavedData {
         UUID plot = MovingRadioPositions.subLevelId(subLevel);
         var chunks = MovingRadioPositions.loadedChunks(subLevel);
         Map<BlockPos, AntennaBlockEntity> antennas = new HashMap<>();
+        var loadedPositions = new HashSet<Long>();
         List<TransmitterBlockEntity> transmitters = new ArrayList<>();
         for (var chunk : chunks) {
+            loadedPositions.add(chunk.getPos().toLong());
             for (var entity : chunk.getBlockEntities().values()) {
                 if (entity.isRemoved()) continue;
                 if (entity instanceof TransmitterBlockEntity fm) transmitters.add(fm);
@@ -122,17 +129,19 @@ public final class OrbitFm extends SavedData {
             }
         }
         for (TransmitterBlockEntity tx : transmitters) {
-            saveBroadcast(orbit, tx, antennas.get(tx.getAntennaPos()), plot);
+            BlockPos antennaPos = tx.getAntennaPos();
+            saveBroadcast(orbit, tx, antennas.get(antennaPos), plot, antennaPos != null
+                    && loadedPositions.contains(ChunkPos.asLong(antennaPos)));
         }
     }
 
-    private void saveBroadcast(ServerLevel orbit, TransmitterBlockEntity tx, AntennaBlockEntity antenna, UUID plot) {
+    private void saveBroadcast(ServerLevel orbit, TransmitterBlockEntity tx, AntennaBlockEntity antenna,
+                               UUID plot, boolean antennaChunkLoaded) {
         UUID id = tx.orbitalBroadcastId();
         Broadcast previous = broadcasts.get(id);
-        if (antenna == null && tx.getAntennaPos() != null && previous != null && previous.hasAntennaConnected()) {
-            BlockPos pos = tx.getAntennaPos();
-            if (orbit.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) return;
-        }
+        if (!antennaChunkLoaded && antenna == null && tx.getAntennaPos() != null
+                && previous != null && previous.hasAntennaConnected()
+                && (plot == null || MovingRadioPositions.shareContraption(orbit, tx.getBlockPos(), tx.getAntennaPos()))) return;
         boolean connected = antenna != null && !antenna.isRemoved() && !(antenna instanceof LoopAntennaBlockEntity)
                 && !(antenna instanceof YagiAntennaBlockEntity) && tx.getBlockPos().equals(antenna.getLinkedTransmitterPos());
         Vec3 center = Vec3.atCenterOf(connected ? antenna.getBlockPos() : tx.getBlockPos());
@@ -150,6 +159,8 @@ public final class OrbitFm extends SavedData {
         CompoundTag settings = tx.saveWithoutMetadata(orbit.registryAccess());
         settings.remove("FmPlus");
         settings.remove("AntennaPos");
+        settings.remove("AntennaPosOffset");
+        settings.remove("AntennaPosFull");
         settings.remove("OrbitalBroadcastId");
         var snapshot = new CompoundTag();
         snapshot.putUUID("Id", id);

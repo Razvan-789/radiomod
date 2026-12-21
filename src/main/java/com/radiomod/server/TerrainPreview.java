@@ -44,7 +44,7 @@ final class TerrainPreview implements AutoCloseable {
                     case "/" -> send(exchange, "text/html; charset=utf-8", page);
                     case "/state" -> send(exchange, "application/json; charset=utf-8", JSON.toJson(
                             new State(survey.dimensions.keySet().stream().sorted().toList(),
-                                    survey.markers(), survey.paused())).getBytes(StandardCharsets.UTF_8));
+                                    survey.markers(), survey.listeningPaths(), survey.paused())).getBytes(StandardCharsets.UTF_8));
                     case "/tile" -> tile(exchange, survey);
                     case "/path" -> path(exchange, survey);
                     default -> exchange.sendResponseHeaders(404, -1);
@@ -107,19 +107,26 @@ final class TerrainPreview implements AutoCloseable {
             var dimension = survey.dimensions.get(URLDecoder.decode(parts[0], StandardCharsets.UTF_8));
             int x = Integer.parseInt(parts[1]);
             int z = Integer.parseInt(parts[2]);
-            TerrainRegion tile = dimension == null ? null : dimension.tiles().get(ChunkPos.asLong(x, z));
-            if (tile == null || !tile.hasTerrain) {
+            long key = ChunkPos.asLong(x, z);
+            TerrainRegion tile = dimension == null ? null : dimension.tiles().get(key);
+            TerrainRegion live = dimension == null ? null : dimension.liveTiles().get(key);
+            if ((tile == null || !tile.hasTerrain) && live == null) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
-            String etag = "\"" + tile.modified + "-" + tile.size + "\"";
+            String savedTag = tile == null ? "unknown" : tile.modified + "-" + tile.size;
+            String etag = "\"" + savedTag + "-" + (live == null ? "unknown" : live.modified) + "\"";
             exchange.getResponseHeaders().set("ETag", etag);
             if (etag.equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
                 exchange.sendResponseHeaders(304, -1);
                 return;
             }
-            ByteBuffer data = ByteBuffer.allocate(tile.heights.length * Short.BYTES);
-            for (short height : tile.heights) data.putShort(height);
+            int cells = TerrainRegion.GRID_SIZE * TerrainRegion.GRID_SIZE;
+            ByteBuffer data = ByteBuffer.allocate(cells * Short.BYTES);
+            for (int i = 0; i < cells; i++) {
+                short height = live == null ? TerrainRegion.UNKNOWN : live.heights[i];
+                data.putShort(height != TerrainRegion.UNKNOWN || tile == null ? height : tile.heights[i]);
+            }
             send(exchange, "application/octet-stream", data.array());
         } catch (IllegalArgumentException failure) {
             exchange.sendResponseHeaders(400, -1);
@@ -142,5 +149,5 @@ final class TerrainPreview implements AutoCloseable {
     }
 
     private record State(java.util.List<String> dimensions, java.util.List<TerrainSurvey.Marker> markers,
-                         boolean paused) { }
+                         java.util.List<TerrainSurvey.ListeningPath> listeningPaths, boolean paused) { }
 }

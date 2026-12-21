@@ -30,7 +30,7 @@ Radio+ adds simulated radio broadcasting, reception, and aviation navigation to 
 - **Broadcasting** — Run FM, FM+/eFM+, DAB/DAB+, or DRM stations with stream audio or uploaded tracks.
 - **Radios and displays** — Listen on handheld radios or placed speakers and show station information on linked displays.
 - **Signal tools** — Explore reception with the Spectrum Analyser, Signal Meter, and Transmitter Registry.
-- **Tablet and Radio Laptop** — Use FM-DX and Magic DAB receivers, track aircraft, or check propagation conditions.
+- **Tablet and Radio Laptop** — Find web receivers, transmitter sites, and aircraft on terrain maps, or check propagation conditions.
 - **Aviation** — Track ADS-B transponders and navigate with VOR/DME.
 
 ## Getting started

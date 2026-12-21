@@ -28,9 +28,23 @@ Use it to connect antennas to transmitters and receivers, DAB transmitters to se
 
 Open any FM, DAB or DRM transmitter and press **SITE NAME** to name its location. The name is shared by transmitters connected through sites no more than 50 blocks apart, including transmitters of different types. Newly added transmitters at that site inherit the name. The name appears in the FM-DX Webserver identification field after PI and PS decode, on Squaremap's transmitter marker and station panel, and in the TX Registry. Site names stay with the transmitter location when presets are loaded; clearing the name makes the site unnamed.
 
-### Recorder and uploaded audio
+### Recorder and repeating audio
 
-Use the Recorder to upload and manage your personal audio library. In the transmitter or DAB service setup, choose a file from that library as the station’s audio source. Uploaded tracks loop. Their playback position advances while nobody is listening, so tuning back in resumes at the current point in the loop.
+Open the **Recorder → Audio Library** to upload an individual song, create a playlist, or import audio from a public YouTube video, playlist, or YouTube Music album. In **Playlist**, name the playlist and select **Add Entry** for each song or saved playlist in playback order, then select **Create**. Use **Shuffle Order** before saving to randomize the sequence. You can combine multiple imported Spotify playlists, other saved playlists, and individual songs. The Recorder copies the tracks in order and preserves their now-playing metadata. The Recorder saves a playable copy of the sequence, so deleting an original song does not change it. Select a saved playlist and choose **Shuffle Copy** to save a new entry that reshuffles on every playback pass. Load that copy on the transmitters that should share the shuffled playback order. Transmitters using the same copy follow the same order and loop position, including after a restart. Previously saved shuffled copies keep their fixed order.
+
+Open **Library** in FM, FM+/eFM+, DRM, or DAB service setup and load an entry. Individual tracks loop on the station's timeline. Every transmitter using the same playlist entry shares its playback position, including after a server restart or when nobody is listening. Playlists can contain up to 128 songs and are stored on the world host as 128 kbps Opus. The audio proxy converts them to the playback bitrate used by the station. Playlists count toward the player's world storage quota. Individual uploads and single-video imports retain the 128 MiB and two-hour limits.
+
+Leave FM RadioText, DAB DLS, FM+ RadioText, or the DRM message blank to show the current track. On FM and DAB you can also select **Use ICY** for library track metadata. Radio+ uses embedded artist and title when available, or the library name for an untagged upload.
+
+For **Import Links**, install FFmpeg on the machine hosting the world as described above. On the first world or dedicated server startup, Radio+ downloads standalone yt-dlp and QuickJS for the host in the background. The host needs access to GitHub Releases. Radio+ verifies the downloads against pinned SHA-256 checksums and reuses them from `radio-tools/youtube` on later starts. If setup fails, opening an import retries it. Linux and macOS support x86-64 and ARM64. Windows ARM64 uses the x86-64 QuickJS build through Windows emulation.
+
+Paste up to eight links separated by spaces, then select **Queue Imports**. YouTube videos, playlists, Music albums, and public Spotify playlists can share the same batch. The Recorder processes them in order and continues with later links if an import fails. You can submit more imports while one is running. Playlist imports skip unavailable or unmatched songs, save the successful tracks in order, and report how many were skipped. Spotify imports read publicly exposed track metadata and look for matching YouTube audio by artist, title, and duration. Imported tracks keep their Spotify artist and title and use the matched video thumbnail for MOT. Public metadata availability and match results can vary. Load the resulting entry from a station’s **Library**. A link with a playlist ID imports that list as one repeating entry in track order. Each imported playlist can contain up to 128 songs. The HUD shows download progress in the upper right, and the server keeps importing after you close the Recorder or disconnect. A server shutdown stops the job. [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [QuickJS](https://github.com/quickjs-ng/quickjs)
+
+Use **Import CSV** in the Recorder to select a UTF-8, comma-separated playlist with **Title** and **Artist** columns. The import uses the filename as the playlist name and matches songs to YouTube audio in CSV order. It runs in the background and supports up to 128 songs per file.
+
+In **DAB Server → Service setup**, use **Upload** next to the SPI or MOT logo field to select a PNG or JPEG. The client resizes the logo to fit within 128 × 128 pixels and the world host stores it. Press **Save** to assign it. Clear the field to remove the assignment or paste a URL to replace it. A blank MOT logo field uses the SPI logo on generated cards.
+
+For a DAB service using **Cover art from DLS**, the MOT now-playing card prefers the thumbnail and track details saved with a YouTube import. This works for individual tracks and playlists. If a thumbnail is unavailable, the usual cover-art lookup and station-logo fallback still apply. Reimport older YouTube entries to save their artwork metadata.
 
 Uploads are limited to 128 MiB or two hours per file, whichever comes first. The default storage quota is 512 MiB per player per world. Hosts can change it with `maxAudioStorageMiB`.
 
@@ -64,7 +78,7 @@ These are all based on real RDS groups. More information about RDS groups can be
 
 ### DAB and DAB+
 
-- DAB Servers are required to create multiplexes and stations. Each station has an optional LIC language field. DAB transmitters can then be linked to a server to broadcast a multiplex from that server.
+- DAB Servers are required to create multiplexes and stations. Each station has an optional LIC language field. DAB transmitters can then be linked to a server to broadcast a multiplex from that server. Open **MUX setup** on the DAB Server to set the four-digit hexadecimal ensemble ID (EiD). All transmitters carrying that multiplex use the same EiD and each transmitter keeps its own TII code. Existing multiplexes without a saved EiD start at `03E9`. Select a multiplex and open **TII editor** to manage its transmitters from the server block. Click a map marker or a sidebar row, enter a four-digit hexadecimal TII code, and select **Save**. Drag to pan, scroll to zoom, or use **Fit** to frame the transmitters. The editor uses the existing terrain survey and the loaded transmitters linked to the MUX, including remote transmitters kept loaded by Radio+.
 - Open a service in the **DAB Server** and choose **Service setup** to set its DAB (MP2) or DAB+ (Opus) rate model, EEP protection, and artwork. A single MUX can carry both types. The service bitrate includes audio, PAD and framing overhead. Select **MOT: Off** to return the PAD allocation to audio while keeping your artwork settings for later. The MUX meter shows the occupied capacity units out of 864, including the SPI stream. Stronger protection uses more capacity.
 - Use **MUX SPI** to enable the logo stream and set its protection and bitrate (32, 64 or 128 kbps). Set each station's **SPI station logo URL** in **Service setup**. DX3 and TechniSat DigiTRadio 21 radios decode 128 × 128 logos in 10–20 seconds, depending on the SPI rate and reception. Radios of the same type share the player's cache. Use **Settings → Clear saved SPI logos** to clear it.
 - Set PAD to 8, 12, 18 or 24 kbps to enable MOT and reserve that much of the service's bitrate. Higher PAD rates take less time to decode a slide (10–20 seconds per loop). The DX3 shows 0% until the next loop starts and hides progress after decoding. Standard MOT is 320 × 240 and HD MOT is 640 × 480. The handheld DX3 decodes every receivable service on its tuned MUX while it is in your inventory. Returning to a service shows its last decoded slide immediately when available, with the real decode date and time in your local time zone. The pinned HUD uses the full-resolution MOT texture, tints its background from the slide, and falls back to the SPI logo. In DAB mode, the DX3 player and pinned HUD show the measured SNR with a gray, red, yellow, or green status dot. Use **Settings → List view** to switch between the standard station rows and the names-only Compact list.
@@ -136,7 +150,20 @@ Use the **Volume** slider from 0% (silent) to 200% (double gain). Handheld radio
 
 On the handheld DX3 and the placed DX3 Receiver, open **Settings → Theme** to choose Violet, Ocean, Forest, Amber, Rose, or Slate. The choice is saved locally and shared between both screens.
 
-Open **TII** while tuned to a DAB service to see the receiver, contributing SFN transmitters, and their paths on the surveyed terrain. The table shows each configured TII code, level relative to the strongest transmitter, estimated SNR, distance, bearing, and site name or coordinates. Drag to pan, scroll or use **+** and **−** to zoom, and press **Fit** to show the receiver and its transmitters together. The placed DX3 uses its antenna position when linked.
+Open **TII** while tuned to a DAB service to see its transmitters. Drag the map to pan, scroll over it or use **+** and **−** to zoom, and select **Fit** to show the receiver and detected transmitters. Click a transmitter in the sidebar to center the map on it.
+
+Open **Map** to see transmitters on the tuned FM frequency or the current DAB ensemble. FM shows received strength and estimated RDS BER for each transmitter. DAB shows each detected TII code, relative level, and estimated SNR. Both modes show paths over the surveyed terrain, distance, bearing, and site name or coordinates. TII appears when an individual transmitter reaches 4 dB SNR at the receiver. Drag to pan, scroll or use **+** and **−** to zoom, and press **Fit** to show the receiver and its transmitters together. The placed DX3 uses its antenna position when linked.
+
+On the handheld DX3, select **Pin map** in the **Map** tab. The top-right HUD displays FM strength or DAB SNR and automatically reframes the player and detected transmitters once per second. Keep the DX3 in your inventory to retain the pin.
+
+### Dashboard Radio
+
+Right-click the handheld radio to open its black-and-blue dashboard. **Stations** lists FM and DAB services. Open the dropdowns to choose a band or sort by name or frequency. The waveform button opens direct tuning. Drag the FM marker to tune in 100 kHz steps, or enter an FM frequency or DAB channel directly. Choose a station to open **Playing**, where DAB MOT slides take precedence over logos. Track titles appear in white with the artist below in gray.
+
+The sidebar shows the in-game time and reception bars. Hover over an icon to see its action. The speaker button on **Playing** mutes or restores audio.
+
+Use the heart beside a station to save or remove it. On **Playing**, the **Favorite** button stays blue while the tuned station is saved. The **Favorites** page shows a scrollable grid with the last received station logos. Left-click a tile to tune it and right-click to remove it. Favorites are saved by player UUID in the local client configuration and carry over between Dashboard Radio items. A favorite tunes to its saved frequency or DAB service even outside its coverage area. Without reception, FM plays static and DAB stays silent. Older favorites that only saved a station ID pick up tuning information when the station is next received with the dashboard open. **Scan** advances to the next station every ten seconds while the screen is open. **Pin** keeps a miniature of the last open dashboard page in the top-right HUD after closing.
+
 
 ### Antennas
 
@@ -176,7 +203,14 @@ When tuned to FM, press **MPX** to view the simulated baseband spectrum. It show
 
 ### Tablet
 
-Open **Webservers** to connect to an FM-DX or Magic DAB receiver. **FlightTracking** shows ADS-B contacts from the server network alongside VORs on a coordinate grid. Drag to pan and scroll to zoom. **Propagation** shows current atmospheric conditions.
+The Tablet opens to a launcher with clickable app icons.
+
+- **Webservers** maps FM-DX and Magic DAB receivers. Click a map marker or its sidebar entry to connect.
+- **Transmitters** groups nearby transmitters into sites and uses the same power-tier icons as Squaremap. Select a site, then choose a transmitter in the sidebar to display its coverage. The app reads existing Squaremap coverage when that integration is installed and a plot is cached.
+- **Flight Tracking** shows ADS-B contacts from the receiver network alongside VORs. Select a contact for its altitude, heading, speed, coordinates, and SNR.
+- **Propagation** shows current atmospheric conditions.
+
+The three map apps use the same surveyed world terrain. Drag to pan, scroll over the map to zoom, and use **Fit** to frame the markers in the current dimension. Unsurveyed areas appear blank.
 
 ### FM-DX Webserver
 
@@ -204,7 +238,7 @@ Nearby loaded mountain and forest biomes add multipath below Y=270; above that h
 
 ### Propagation conditions
 
-Sporadic-E affects the whole FM band when an opening's maximum usable frequency (MUF) reaches it. Openings are scheduled for 5–15 real minutes during Minecraft daytime/evening; distant signals between 600 and 1,200 configured mod kilometres waver on a roughly 3.5-second random pattern and usually peak around 20–25 dBµV, rarely 40 dBµV. Tropo affects FM and DAB in clear weather, with its strongest lift near 06:00 Minecraft time. Mild lift is common; rare ducts can extend reception up to 200 mod kilometres and last 3–4 Minecraft days. Aurorascatter affects FM and DAB throughout full-moon nights in cold or snowy biomes, including snowy peaks, and produces weak, unstable signals that waver on a roughly 3-second random pattern, up to roughly 5–8 dBµV. Its intensity varies by night when set to random. The tablet reports whether the player's current biome qualifies. The mod's kilometres-per-block setting controls all these distances. Terrestrial broadcasts require their transmitter chunks to be loaded. See [Karman support](#create-aeronautics-sable-and-karman) for orbital FM.
+Sporadic-E affects the whole FM band when an opening's maximum usable frequency (MUF) reaches it. Openings are scheduled for 5–15 real minutes during Minecraft daytime/evening; distant signals between 600 and 1,200 configured mod kilometres waver on a roughly 3.5-second random pattern and usually peak around 20–25 dBµV, rarely 40 dBµV. Tropo affects FM and DAB in clear weather, with its strongest lift near 06:00 Minecraft time. Mild lift is common; rare ducts can extend reception up to 200 mod kilometres and last 3–4 Minecraft days. Aurorascatter affects FM and DAB throughout full-moon nights in cold or snowy biomes, including snowy peaks, and produces weak, unstable signals that waver on a roughly 3-second random pattern, up to roughly 5–8 dBµV. Its intensity varies by night when set to random. The tablet reports whether the player's current biome qualifies. The mod's kilometres-per-block setting controls all these distances. Terrestrial broadcasts require their transmitter chunks to be loaded. See [Karman support](#create-aeronautics-sable-and-karman) for reception in orbit.
 
 Operators can set each dimension's conditions with `/radiomod meteorscatter rate <0–1200>`, `/radiomod tropo rate <0–11>`, `/radiomod sporadic rate <0 or 60–108>`, and `/radiomod aurora rate <0–10>`. Zero selects random conditions. Meteor values are meteors per real hour; sporadic values are MUF in MHz; tropo and aurora values are strength and intensity. Leave off `rate` to read the current status. Rate changes require permission level 2.
 
@@ -226,21 +260,29 @@ Tune the Navigator’s two VOR frequencies to use these signals. Place the DME m
 
 ### ADS-B
 
-An ADS-B transponder broadcasts its identifier, operator, position, altitude, heading, and speed. A linked ADS-B receiver detects nearby transponders, and an ADS-B server publishes those contacts to the Tablet’s FlightTracking app. The Navigator also shows nearby transponders.
+An ADS-B transponder broadcasts its identifier, operator, position, altitude, heading, and speed. A linked ADS-B receiver detects nearby transponders, and an ADS-B server publishes those contacts to the Tablet’s FlightTracking app. The Navigator also shows nearby transponders. ADS-B has a clear-path range of 280 mod kilometres regardless of transmitter or receiver altitude. Terrain and overhead blocks can reduce reception.
 
 ## Optional integrations
 
 ### Create Aeronautics, Sable, and Karman
 
-Placeable DX3, TechniSat, Pure The Bug and DRM receivers can receive on Create: Aeronautics airships and other Sable sublevels. Their speaker audio follows the moving block, and FM static follows signal quality. Reception uses the radio or linked antenna's current world position; antenna links remain local to the contraption. ADS-B transponders stored in contraption chests broadcast from the chest's current world position, refreshed every two game seconds. Aeronautics and Sable are optional. With Karman installed, stationary FM transmitters in `karman:orbit` can broadcast to Overworld receivers. Sable transmitters in orbit work the same way, using their projected antenna coordinates. Radio+ uses the dimension's X, Y, and Z directly, including the actual orbital height above the receiver. A higher satellite reaches farther across the ground, though the greater slant distance weakens a signal directly below it. Ground weather and antenna direction affect reception. Orbital transmitters keep broadcasting from their last saved positions and settings while unloaded. Radio+ does not load their chunks or contraptions.
+Placeable DX3, TechniSat, Pure The Bug and DRM receivers can receive on Create: Aeronautics airships and other Sable sublevels. Their speaker audio follows the moving block, and FM static follows signal quality. Reception uses the radio or linked antenna's current world position; antenna links remain local to the contraption. ADS-B transponders stored in contraption chests broadcast from the chest's current world position, refreshed every two game seconds. Aeronautics and Sable are optional. With Karman installed, radios in orbit can receive strong analogue FM from the Overworld, with path loss, fading, and heavy multipath distortion. Transmitters in the `karman:orbit` dimension are disabled, including previously saved FM downlinks.
+
+### Satellite text
+
+Satellite data broadcasts are disabled. Placed **Satellite Transmitters** retain their settings. The block faces the player when placed and supports structure rotation and mirroring.
 
 ### Terrain survey and local map
 
 On a dedicated server, Radio+ builds a heightmap from the live world's fully generated chunks, including saved chunks that are currently unloaded. While the server is empty, the survey reads continuously through Minecraft's region storage worker, with one read in flight at a time. When a player joins, the current read can finish and the survey pauses until the server is empty again. The survey picks up new chunks and terrain changes once Minecraft has saved them, and keeps its cache in the world's `radio_terrain` directory across restarts.
 
+In singleplayer, the survey runs at a reduced rate while the world is open. It samples up to four nearby loaded chunks per tick so local relief can appear before the world saves. Saved chunks farther away are indexed in the background. The survey never loads or generates chunks.
+
 Open [the terrain map](http://127.0.0.1:28120/) on the server machine to see 20-block elevation contours, transmitter coordinates, and live player coordinates. For a remote server, use an SSH tunnel such as `ssh -L 28120:127.0.0.1:28120 user@server`, then open the same address locally. Select a dimension, drag to pan, and scroll to zoom. Unsurveyed areas are blank. Use `terrainMapPort = 0` in `config/radio-common.toml` to disable the local preview or `terrainSurvey = false` to disable the survey and RF terrain loss. Restart the server after changing these settings.
 
 Use **Inspect LoS** on the terrain map to enter transmitter and receiver coordinates or pick them on the map. Selecting a marker also fills in its height. Enter the frequency in MHz and select **Trace path** to see a terrain cross-section, the straight line between the endpoints, obstructing cells, and the estimated terrain loss in dB. The profile uses the same cached heights and endpoint rounding as reception. Gray gaps mark unsurveyed cells. The estimate uses the known part of the path and is marked partial when any checked terrain is missing. The estimate covers terrain loss alone.
+
+In **Inspect LoS**, choose **Follow player radio** and select an online player. The ray, terrain profile, and loss estimate refresh every second as their personal radio or Spectrum Analyser changes station or position. The path starts at the linked transmit antenna when present. For DAB single-frequency networks, it shows the strongest contributing transmitter. The ray clears when the player has no active station stream. Ambient audio from placed receivers and remote webserver audio are outside this mode.
 
 FM, FM+, DAB, the DRM ground path, VOR, and ADS-B can apply cached terrain loss when the existing path model reports more than −20 dB SNR. Reception uses 4×4-block height cells and a bounded per-tick budget. Unsurveyed cells are skipped so a gap does not erase loss from a ridge elsewhere along the path. Attenuation depends on the strongest obstruction's height and width along the path. Narrow features in the heightmap contribute less than broad ridges, and broad obstructions can exceed 24 dB of loss. Loss blends in near the endpoints and as an obstruction rises above the sightline. When the tick budget is exhausted, reception can reuse a nearby trace for the same transmitter and frequency while a bounded worker queue calculates the new path. Paths exceeding the trace limit or waiting for their first nearby result use the baseline signal. Reception and map requests never load chunks. DRM skywave remains separate from ground-path loss.
 

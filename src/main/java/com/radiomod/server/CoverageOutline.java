@@ -17,8 +17,8 @@ final class CoverageOutline {
 
     record Rectangle(int x1, int z1, int x2, int z2) { }
 
-    static List<List<MultiPolygon.MultiPolygonPart>> mergeBands(List<List<Rectangle>> bands) {
-        List<List<MultiPolygon.MultiPolygonPart>> outlines = new ArrayList<>(bands.size());
+    static List<Area> areas(List<List<Rectangle>> bands) {
+        List<Area> outlines = new ArrayList<>(bands.size());
         List<Rectangle> cumulative = new ArrayList<>();
         Area stronger = new Area();
         // Build nested contours, then cut each stronger contour out of the one underneath.
@@ -29,7 +29,7 @@ final class CoverageOutline {
             contour.add(stronger);
             Area visible = new Area(contour);
             visible.subtract(stronger);
-            outlines.addFirst(parts(visible));
+            outlines.addFirst(visible);
             stronger = contour;
         }
         return outlines;
@@ -87,7 +87,7 @@ final class CoverageOutline {
         return rings;
     }
 
-    private static List<MultiPolygon.MultiPolygonPart> parts(Area area) {
+    static List<MultiPolygon.MultiPolygonPart> parts(Area area) {
         List<Ring> shells = new ArrayList<>();
         List<Ring> holes = new ArrayList<>();
         for (List<Vertex> vertices : vertices(area)) {

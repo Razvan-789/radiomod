@@ -54,11 +54,13 @@ public final class DynamicRadioTextResolver {
 
     /** Reads one ICY metadata block without downloading or decoding the audio stream. */
     public static String icyText(String streamUrl) {
-        return icyEntry(streamUrl).text;
+        return com.radiomod.server.AudioLibraryMedia.isLibrarySource(streamUrl)
+                ? com.radiomod.server.AudioLibraryMedia.nowPlaying(streamUrl) : icyEntry(streamUrl).text;
     }
 
     public static String icyStatus(String streamUrl) {
-        return icyEntry(streamUrl).status;
+        return com.radiomod.server.AudioLibraryMedia.isLibrarySource(streamUrl)
+                ? "Library now playing" : icyEntry(streamUrl).status;
     }
 
     private static IcyEntry icyEntry(String streamUrl) {

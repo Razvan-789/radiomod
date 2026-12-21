@@ -75,7 +75,8 @@ public record SyncSpectrumPayload(int band, int centerKhz, int spanKhz, int band
         int bandwidth = b.readInt(), noise = b.readInt(), captured = b.readInt();
         int overhead = b.readUnsignedByte();
         int count = b.readUnsignedByte();
-        if (band > 4 || overhead > 64 || count > 64) throw new IllegalArgumentException("Invalid spectrum packet");
+        if (band > com.radiomod.signal.SpectrumAnalyserState.SAT_BAND || overhead > 64 || count > 64)
+            throw new IllegalArgumentException("Invalid spectrum packet");
         List<Carrier> carriers = new ArrayList<>(count);
         for (int i = 0; i < count; i++)
             carriers.add(new Carrier(b.readInt(), b.readUnsignedShort(), b.readShort(), b.readUnsignedByte()));

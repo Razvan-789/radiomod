@@ -46,7 +46,7 @@ public class DrmRadioMenu extends AbstractContainerMenu {
             powerLow.set(tx.getPowerW() & 0xFFFF); powerHigh.set(tx.getPowerW() >>> 16);
             mode.set(tx.getMode()); bandwidth.set(tx.getBandwidthKhz()); bitrate.set(tx.getOpusBitrateKbps());
             mp3Bitrate.set(tx.getMp3BitrateKbps());
-            service.set(tx.getServiceLabel()); shortName.set(tx.getShortLabel()); message.set(tx.getTextMessage()); image.set(tx.getImageUrl());
+            service.set(tx.getServiceLabel()); shortName.set(tx.getShortLabel()); message.set(tx.getBroadcastText()); image.set(tx.getImageUrl());
         } else {
             powerLow.set(0); powerHigh.set(0); mode.set(0); bandwidth.set(0); bitrate.set(0); mp3Bitrate.set(0);
             service.set(""); shortName.set(""); message.set(""); image.set("");

@@ -47,11 +47,11 @@ public class SpectrumAnalyserMenu extends AbstractContainerMenu {
                         ? DabChannel.byIndex(next).frequencyKhz()
                         : s.centers[band] + direction * SpectrumAnalyserState.tuneStep(band);
                 if (khz < SpectrumAnalyserState.min(band)) khz = switch (band) {
-                    case 0 -> 30_000; case 1 -> 117_950; case 3 -> 107_900;
+                    case 0 -> 30_000; case 1 -> 137_000; case 3 -> 107_900; case 5 -> 117_950;
                     case 4 -> 239_200; default -> SpectrumAnalyserState.min(band);
                 };
                 if (khz > SpectrumAnalyserState.max(band)) khz = switch (band) {
-                    case 2 -> 65_000; case 0 -> 108_000; case 3 -> 174_928;
+                    case 2 -> 65_000; case 0 -> 108_000; case 3 -> 136_000; case 5 -> 174_928;
                     case 1 -> 1_090_000; default -> SpectrumAnalyserState.max(band);
                 };
                 SpectrumAnalyserState.tune(s, khz);

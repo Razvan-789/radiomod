@@ -27,7 +27,7 @@ public class Config {
             .defineInRange("maxAudioStorageMiB", 512, 128, 16384);
 
     public static final ModConfigSpec.BooleanValue TERRAIN_SURVEY = BUILDER
-            .comment("Index saved terrain on a dedicated server while it is empty, and use cached terrain for reception.")
+            .comment("Survey terrain for maps and reception. Dedicated servers survey while empty. Singleplayer surveys at a reduced rate.")
             .define("terrainSurvey", true);
     public static final ModConfigSpec.IntValue TERRAIN_MAP_PORT = BUILDER
             .comment("Localhost port for the temporary terrain map. Set to 0 to disable the map.")

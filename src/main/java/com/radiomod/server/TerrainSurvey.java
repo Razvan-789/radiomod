@@ -1,6 +1,9 @@
 package com.radiomod.server;
 
 import com.radiomod.Config;
+import com.radiomod.blockentity.DabTransmitterBlockEntity;
+import com.radiomod.blockentity.DrmTransmitterBlockEntity;
+import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.Radio;
 import com.radiomod.signal.FmReception;
 import com.radiomod.signal.MovingRadioPositions;
@@ -11,17 +14,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.LongArrayTag;
@@ -30,10 +36,13 @@ import net.minecraft.nbt.visitors.CollectFields;
 import net.minecraft.nbt.visitors.FieldSelector;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.storage.ChunkScanAccess;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -48,6 +57,10 @@ public final class TerrainSurvey {
     private static final int PATH_REUSE_HEIGHT = 8;
     private static final double ENDPOINT_CLEARANCE = 12.0;
     private static final double ENDPOINT_BLEND = 64.0;
+    private static final int LOCAL_RADIUS = 12;
+    private static final int LOCAL_CHUNKS_PER_TICK = 4;
+    private static final long LOCAL_DISK_READ_DELAY_MS = 15;
+    private static final List<ChunkPos> LOCAL_OFFSETS = localOffsets();
     private static volatile TerrainSurvey active;
 
     final Map<String, Dimension> dimensions = new ConcurrentHashMap<>();
@@ -63,15 +76,22 @@ public final class TerrainSurvey {
             });
     private final Thread worker;
     private final TerrainPreview preview;
+    private final boolean dedicated;
     private volatile List<Marker> markers = List.of();
+    private volatile List<ListeningPath> listeningPaths = List.of();
+    private final Map<UUID, ListeningPath> playback = new HashMap<>();
     private volatile boolean paused = true;
     private volatile boolean running = true;
-    private volatile long terrainRevision;
+    private final AtomicLong terrainRevision = new AtomicLong();
     private long pathRevision;
     private int traceBudget;
     private int ticks;
+    private int localCursor;
+    private ChunkPos localCenter;
+    private ServerLevel localLevel;
 
     private TerrainSurvey(MinecraftServer server) {
+        dedicated = server.isDedicatedServer();
         Path root = server.getWorldPath(LevelResource.ROOT);
         for (ServerLevel level : server.getAllLevels()) {
             String id = level.dimension().location().toString();
@@ -90,7 +110,7 @@ public final class TerrainSurvey {
     }
 
     public static void start(MinecraftServer server) {
-        if (server.isDedicatedServer() && Config.TERRAIN_SURVEY.get()) active = new TerrainSurvey(server);
+        if (Config.TERRAIN_SURVEY.get()) active = new TerrainSurvey(server);
     }
 
     public static void stop() {
@@ -106,18 +126,80 @@ public final class TerrainSurvey {
     public static void tick(MinecraftServer server) {
         TerrainSurvey survey = active;
         if (survey == null) return;
-        survey.paused = server.getPlayerCount() != 0;
+        survey.paused = survey.dedicated && server.getPlayerCount() != 0;
+        if (!survey.dedicated && !server.getPlayerList().getPlayers().isEmpty()) {
+            survey.sampleLocalTerrain(server.getPlayerList().getPlayers().getFirst());
+        }
         survey.traceBudget = TRACE_CELLS_PER_TICK;
         survey.collectPaths();
         if (survey.preview != null && ++survey.ticks % 20 == 1) survey.updateMarkers(server);
     }
 
+    private static List<ChunkPos> localOffsets() {
+        List<ChunkPos> offsets = new ArrayList<>();
+        for (int z = -LOCAL_RADIUS; z <= LOCAL_RADIUS; z++) {
+            for (int x = -LOCAL_RADIUS; x <= LOCAL_RADIUS; x++) offsets.add(new ChunkPos(x, z));
+        }
+        offsets.sort(java.util.Comparator.comparingInt(pos -> pos.x * pos.x + pos.z * pos.z));
+        return List.copyOf(offsets);
+    }
+
+    private void sampleLocalTerrain(ServerPlayer player) {
+        ServerLevel level = player.serverLevel();
+        ChunkPos center = player.chunkPosition();
+        if (localLevel != level || localCenter == null || center.getChessboardDistance(localCenter) > 2) {
+            localLevel = level;
+            localCenter = center;
+            localCursor = 0;
+        }
+        var dimension = dimensions.get(level.dimension().location().toString());
+        if (dimension == null) return;
+        for (int i = 0; i < LOCAL_CHUNKS_PER_TICK; i++) {
+            ChunkPos offset = LOCAL_OFFSETS.get(localCursor);
+            localCursor = (localCursor + 1) % LOCAL_OFFSETS.size();
+            int x = localCenter.x + offset.x, z = localCenter.z + offset.z;
+            var chunk = level.getChunkSource().getChunkNow(x, z);
+            if (chunk == null) continue;
+            short[] cells = new short[16];
+            java.util.Arrays.fill(cells, TerrainRegion.UNKNOWN);
+            for (int dz = 0; dz < 16; dz++) {
+                for (int dx = 0; dx < 16; dx++) {
+                    int index = (dz / 4) * 4 + dx / 4;
+                    cells[index] = (short) Math.max(cells[index],
+                            chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, dx, dz) + 1);
+                }
+            }
+            long key = ChunkPos.asLong(x >> 5, z >> 5);
+            TerrainRegion previous = dimension.liveTiles.get(key);
+            int localX = (x & 31) * 4, localZ = (z & 31) * 4;
+            if (previous != null && previous.matches(localX, localZ, cells)) continue;
+            TerrainRegion tile = new TerrainRegion(x >> 5, z >> 5, System.nanoTime(), 0);
+            if (previous != null) System.arraycopy(previous.heights, 0, tile.heights, 0, tile.heights.length);
+            for (int row = 0; row < 4; row++)
+                System.arraycopy(cells, row * 4, tile.heights, (localZ + row) * TerrainRegion.GRID_SIZE + localX, 4);
+            tile.hasTerrain = true;
+            dimension.liveTiles.put(key, tile);
+            if (dimension.liveTiles.size() > 128) {
+                dimension.liveTiles.keySet().stream().filter(other -> other != key)
+                        .min(java.util.Comparator.comparingLong(other -> dimension.liveTiles.get(other).modified))
+                        .ifPresent(dimension.liveTiles::remove);
+            }
+            terrainRevision.incrementAndGet();
+        }
+    }
+
     private void updateMarkers(MinecraftServer server) {
         List<Marker> result = new ArrayList<>();
+        List<ListeningPath> paths = new ArrayList<>();
+        playback.keySet().removeIf(id -> server.getPlayerList().getPlayer(id) == null);
         for (ServerLevel level : server.getAllLevels()) {
             String dimension = level.dimension().location().toString();
-            level.players().forEach(player -> result.add(new Marker(dimension, "Player",
-                    player.getGameProfile().getName(), player.getX(), player.getY(), player.getZ())));
+            for (ServerPlayer player : level.players()) {
+                result.add(new Marker(dimension, "Player", player.getGameProfile().getName(),
+                        player.getX(), player.getY(), player.getZ()));
+                ListeningPath path = playback.get(player.getUUID());
+                if (path != null && path.dimension.equals(dimension)) paths.add(path);
+            }
             for (var pos : SignalNetwork.getTransmitters(level)) {
                 if (!level.hasChunkAt(pos)) continue;
                 String kind = switch (level.getBlockEntity(pos)) {
@@ -141,9 +223,45 @@ public final class TerrainSurvey {
             }
         }
         markers = List.copyOf(result);
+        listeningPaths = List.copyOf(paths);
     }
 
     List<Marker> markers() { return markers; }
+
+    List<ListeningPath> listeningPaths() { return listeningPaths; }
+
+    public static void clearPlayback(ServerPlayer player) {
+        TerrainSurvey survey = active;
+        if (survey != null && survey.preview != null) survey.playback.remove(player.getUUID());
+    }
+
+    /** Records the source already selected by playback on the server thread. */
+    public static void recordPlayback(ServerPlayer player, BlockEntity transmitter, Vec3 receiver, String label) {
+        TerrainSurvey survey = active;
+        if (survey == null || survey.preview == null || transmitter == null) return;
+        Vec3 source;
+        int frequencyKhz;
+        switch (transmitter) {
+            case TransmitterBlockEntity fm -> {
+                source = fm.getLevel() == null || !fm.hasAntennaConnected() ? FmReception.position(fm)
+                        : MovingRadioPositions.world(fm.getLevel(), fm.getAntennaPos());
+                frequencyKhz = fm.getFrequencyKhz();
+            }
+            case DabTransmitterBlockEntity dab -> {
+                source = MovingRadioPositions.world(dab.getLevel(),
+                        dab.hasAntennaConnected() ? dab.getAntennaPos() : dab.getBlockPos());
+                frequencyKhz = dab.getFrequencyKhz();
+            }
+            case DrmTransmitterBlockEntity drm -> {
+                source = MovingRadioPositions.world(drm.getLevel(),
+                        drm.hasAntennaConnected() ? drm.getAntennaPos() : drm.getBlockPos());
+                frequencyKhz = drm.getFrequencyKhz();
+            }
+            default -> { return; }
+        }
+        survey.playback.put(player.getUUID(), new ListeningPath(player.getGameProfile().getName(), player.level().dimension().location().toString(),
+                label, frequencyKhz, source, receiver));
+    }
 
     boolean paused() { return paused; }
 
@@ -183,7 +301,7 @@ public final class TerrainSurvey {
                 }
             }
             awaitIdle();
-            if (dimension.tiles.keySet().removeIf(key -> !seen.contains(key))) terrainRevision++;
+            if (dimension.tiles.keySet().removeIf(key -> !seen.contains(key))) terrainRevision.incrementAndGet();
         } catch (IOException failure) {
             Radio.LOGGER.warn("Could not list radio terrain regions in {}", dimension.regions, failure);
         }
@@ -217,17 +335,24 @@ public final class TerrainSurvey {
             awaitIdle();
             if (visitor.getResult() instanceof CompoundTag tag)
                 tile.addChunk(slot, tag, dimension.minY, dimension.bits);
+            if (!dedicated) Thread.sleep(LOCAL_DISK_READ_DELAY_MS);
         }
         awaitIdle();
         var after = Files.readAttributes(file, BasicFileAttributes.class);
-        if (!attrs.lastModifiedTime().equals(after.lastModifiedTime()) || size != after.size()) return;
+        if (!attrs.lastModifiedTime().equals(after.lastModifiedTime()) || size != after.size()) {
+            if (!dedicated && current == null && tile.hasTerrain) {
+                // Display the snapshot while saves are ongoing. The next pass rechecks the region.
+                publish(dimension, key, new TerrainRegion(tile, -1, -1));
+            }
+            return;
+        }
         publish(dimension, key, tile);
         tile.write(cache, dimension.minY, dimension.bits);
     }
 
     private void publish(Dimension dimension, long key, TerrainRegion tile) {
         dimension.tiles.put(key, tile);
-        terrainRevision++;
+        terrainRevision.incrementAndGet();
     }
 
     /** RF calls are cache-only and run on the server thread. The caller supplies the baseline SNR. */
@@ -241,7 +366,7 @@ public final class TerrainSurvey {
 
     private double pathLoss(String dimension, Vec3 source, Vec3 receiver, int frequencyKhz) {
         Dimension terrain = dimensions.get(dimension);
-        if (terrain == null || terrain.tiles.isEmpty()) return 0;
+        if (terrain == null || terrain.tiles.isEmpty() && terrain.liveTiles.isEmpty()) return 0;
         Vec3 start = quantize(source);
         Vec3 end = quantize(receiver);
         invalidatePaths();
@@ -265,7 +390,7 @@ public final class TerrainSurvey {
     }
 
     private void invalidatePaths() {
-        long revision = terrainRevision;
+        long revision = terrainRevision.get();
         if (pathRevision == revision) return;
         pathLoss.clear();
         nearbyLoss.clear();
@@ -342,10 +467,11 @@ public final class TerrainSurvey {
         TerrainSurvey survey = active;
         if (survey == null) return null;
         Dimension terrain = survey.dimensions.get(level.dimension().location().toString());
-        if (terrain == null || !terrain.lossEnabled || terrain.tiles.values().stream().noneMatch(tile -> tile.hasTerrain))
+        if (terrain == null || !terrain.lossEnabled || terrain.liveTiles.isEmpty()
+                && terrain.tiles.values().stream().noneMatch(tile -> tile.hasTerrain))
             return null;
         return new Dimension(terrain.regions, terrain.cache, terrain.scanner, terrain.minY, terrain.bits,
-                true, Map.copyOf(terrain.tiles));
+                true, Map.copyOf(terrain.tiles), Map.copyOf(terrain.liveTiles));
     }
 
     static short[] mapHeights(ServerLevel level, int x, int z, int horizontalSpan, int verticalSpan,
@@ -459,6 +585,8 @@ public final class TerrainSurvey {
         }
     }
 
+    record ListeningPath(String name, String dimension, String label, int frequencyKhz,
+                         Vec3 source, Vec3 receiver) { }
     record Marker(String dimension, String kind, String name, double x, double y, double z) { }
     record Profile(Vec3 start, Vec3 end, double distance, boolean lossEnabled, double lossDb,
                    List<ProfileCell> cells) { }
@@ -471,14 +599,18 @@ public final class TerrainSurvey {
     private record PathSample(Vec3 receiver, double loss) { }
 
     record Dimension(Path regions, Path cache, ChunkScanAccess scanner, int minY, int bits, boolean lossEnabled,
-                     Map<Long, TerrainRegion> tiles) {
+                     Map<Long, TerrainRegion> tiles, Map<Long, TerrainRegion> liveTiles) {
         Dimension(Path regions, Path cache, ChunkScanAccess scanner, int minY, int bits, boolean lossEnabled) {
-            this(regions, cache, scanner, minY, bits, lossEnabled, new ConcurrentHashMap<>());
+            this(regions, cache, scanner, minY, bits, lossEnabled, new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
         }
 
         short height(int x, int z) {
-            TerrainRegion tile = tiles.get(ChunkPos.asLong(x >> 7, z >> 7));
-            return tile == null ? TerrainRegion.UNKNOWN : tile.heights[(z & 127) * 128 + (x & 127)];
+            long key = ChunkPos.asLong(x >> 7, z >> 7);
+            int cell = (z & 127) * 128 + (x & 127);
+            TerrainRegion live = liveTiles.get(key);
+            if (live != null && live.heights[cell] != TerrainRegion.UNKNOWN) return live.heights[cell];
+            TerrainRegion saved = tiles.get(key);
+            return saved == null ? TerrainRegion.UNKNOWN : saved.heights[cell];
         }
     }
 }

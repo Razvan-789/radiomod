@@ -443,7 +443,7 @@ public final class FmAudioManager {
                 return true;
             }
             if (inventory.items.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
-            if (inventory.items.get(i).is(Radio.DX3_RADIO_ITEM.get())) {
+            if (inventory.items.get(i).getItem() instanceof com.radiomod.item.Dx3RadioItem) {
                 return true;
             }
             if (inventory.items.get(i).is(Radio.TECHNISAT_RADIO_ITEM.get())) return true;
@@ -459,7 +459,7 @@ public final class FmAudioManager {
                 return true;
             }
             if (inventory.offhand.get(i).getItem() instanceof com.radiomod.item.SonyRadioItem) return true;
-            if (inventory.offhand.get(i).is(Radio.DX3_RADIO_ITEM.get())) {
+            if (inventory.offhand.get(i).getItem() instanceof com.radiomod.item.Dx3RadioItem) {
                 return true;
             }
             if (inventory.offhand.get(i).is(Radio.TECHNISAT_RADIO_ITEM.get())) return true;
@@ -470,12 +470,12 @@ public final class FmAudioManager {
     private static boolean hasDx3InInventory(Player player) {
         Inventory inventory = player.getInventory();
         for (ItemStack stack : inventory.items) {
-            if (stack.is(Radio.DX3_RADIO_ITEM.get()) || stack.is(Radio.TECHNISAT_RADIO_ITEM.get())) {
+            if (stack.getItem() instanceof com.radiomod.item.Dx3RadioItem || stack.is(Radio.TECHNISAT_RADIO_ITEM.get())) {
                 return true;
             }
         }
         for (ItemStack stack : inventory.offhand) {
-            if (stack.is(Radio.DX3_RADIO_ITEM.get()) || stack.is(Radio.TECHNISAT_RADIO_ITEM.get())) {
+            if (stack.getItem() instanceof com.radiomod.item.Dx3RadioItem || stack.is(Radio.TECHNISAT_RADIO_ITEM.get())) {
                 return true;
             }
         }

@@ -37,6 +37,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
             new Marker(86_000, 108_000, "FM BROADCAST"),
             new Marker(108_000, 118_000, "VOR / ILS"),
             new Marker(174_000, 240_000, "DAB BROADCAST"),
+            new Marker(136_000, 137_000, "Satellite data"),
             new Marker(1_089_500, 1_090_500, "ADS-B 1090")
     };
     private static final int BINS = 160, ROWS = 68;
@@ -609,7 +610,7 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
             return;
         }
         String band = switch (p.band()) {
-            case 0 -> "FM"; case 1 -> "DAB"; case 2 -> "DRM"; case 3 -> "VOR"; default -> "ADS-B";
+            case 0 -> "FM"; case 1 -> "DAB"; case 2 -> "DRM"; case 3 -> "VOR"; case 5 -> "SAT"; default -> "ADS-B";
         };
         if (compact) {
             g.drawString(font, String.format(Locale.ROOT, "%s %.3f MHz  S%d  BW%d",
@@ -643,7 +644,13 @@ public class SpectrumAnalyserScreen extends AbstractContainerScreen<SpectrumAnal
             }
         }
         int waterfallY = 42 + spectrumH + 27;
-        if (!p.serviceInfo().isBlank())
+        if (p.band() == SpectrumAnalyserState.SAT_BAND && !p.serviceInfo().isBlank()) {
+            int y = waterfallY + 5;
+            for (var line : font.split(Component.literal(p.serviceInfo()), imageWidth - 80)) {
+                g.drawString(font, line, 56, y, 0xFFE6F4FF, true);
+                y += 11;
+            }
+        } else if (!p.serviceInfo().isBlank())
             g.drawString(font, font.plainSubstrByWidth(p.serviceInfo(),
                             !p.services().isEmpty() ? imageWidth - 265 : imageWidth - 80),
                     56, waterfallY + 5, 0xFFE6F4FF, true);

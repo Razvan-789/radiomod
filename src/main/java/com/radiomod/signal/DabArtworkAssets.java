@@ -40,7 +40,7 @@ final class DabArtworkAssets {
             }, new ThreadPoolExecutor.AbortPolicy());
     private static final Map<String, Cached> CACHE = new LinkedHashMap<>(128, .75f, true);
     private record Cached(long createdAt, CompletableFuture<Asset> result) {}
-    record Asset(byte[] bytes, int[] thumbnail, int[] largeThumbnail) {}
+    record Asset(byte[] bytes, int[] thumbnail, int[] listThumbnail, int[] largeThumbnail) {}
     private record Track(String artist, String title, String artwork) {}
     private record TrackCover(Track track, BufferedImage image) {}
 
@@ -55,7 +55,7 @@ final class DabArtworkAssets {
             Graphics2D g = graphics(logo);
             fit(g, input, 0, 0, 128, 128);
             g.dispose();
-            return new Asset(encode(logo, "png"), pixels(logo, 16), pixels(logo, 64));
+            return new Asset(encode(logo, "png"), pixels(logo, 16), pixels(logo, 32), pixels(logo, 64));
         });
     }
 
@@ -75,19 +75,23 @@ final class DabArtworkAssets {
         return first.isBlank() || second.isBlank() ? null : new String[]{first, second};
     }
 
-    static Asset slideshow(String key, String url, String dls, String label, String logoUrl, boolean hd, boolean coverArt) {
+    static Asset slideshow(String key, String url, String dls, String label, String logoUrl, boolean hd,
+                           boolean coverArt, com.radiomod.server.AudioLibraryMedia.Artwork libraryArt) {
         return cached("mot:" + key, () -> {
             int w = hd ? 640 : 320, h = hd ? 480 : 240;
             if (coverArt) {
                 var fields = trackFields(dls);
-                TrackCover trackCover = fields == null ? null : itunesCover(fields);
+                BufferedImage imported = libraryArt == null ? null : image(libraryArt.url());
+                Track metadata = libraryArt == null ? null : new Track(libraryArt.artist(), libraryArt.title(), libraryArt.url());
+                TrackCover trackCover = imported != null ? new TrackCover(metadata, imported)
+                        : fields == null ? null : itunesCover(fields);
                 if (fields != null && trackCover == null) trackCover = musicBrainzCover(fields);
                 BufferedImage logo = image(logoUrl);
                 BufferedImage mainImage = trackCover != null ? trackCover.image() : logo;
                 if (mainImage == null) mainImage = image(url);
                 BufferedImage slide = card(mainImage, logo, label, dls,
-                        trackCover == null ? null : trackCover.track(), w, h);
-                return new Asset(encode(slide, "jpg"), null, pixels(slide, 64));
+                        metadata != null ? metadata : trackCover == null ? null : trackCover.track(), w, h);
+                return new Asset(encode(slide, "jpg"), null, null, pixels(slide, 64));
             }
             BufferedImage input = image(url);
             if (input == null) return null;
@@ -95,7 +99,7 @@ final class DabArtworkAssets {
             Graphics2D g = graphics(slide);
             fit(g, input, 0, 0, w, h);
             g.dispose();
-            return new Asset(encode(slide, "jpg"), null, pixels(slide, 64));
+            return new Asset(encode(slide, "jpg"), null, null, pixels(slide, 64));
         });
     }
 
@@ -370,6 +374,12 @@ final class DabArtworkAssets {
 
     private static BufferedImage image(String url) {
         if (url.isBlank()) return null;
+        try {
+            if (com.radiomod.server.DabLogoStorage.isReference(url))
+                return com.radiomod.server.DabLogoStorage.decode(com.radiomod.server.DabLogoStorage.read(url), 128);
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
         try (var input = ImageIO.createImageInputStream(new ByteArrayInputStream(download(url)))) {
             if (input == null) return null;
             var readers = ImageIO.getImageReaders(input);

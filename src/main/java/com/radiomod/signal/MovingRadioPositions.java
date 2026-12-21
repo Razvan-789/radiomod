@@ -4,7 +4,6 @@ import com.radiomod.Radio;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -13,6 +12,7 @@ import java.util.function.BiConsumer;
 import java.lang.reflect.Proxy;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Position;
+import net.minecraft.core.Vec3i;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -39,6 +39,12 @@ public final class MovingRadioPositions {
         return BRIDGE != null && level != null && BRIDGE.contains(level, pos);
     }
 
+    public static boolean shareContraption(Level level, BlockPos first, BlockPos second) {
+        if (BRIDGE == null || level == null) return false;
+        Object plot = BRIDGE.containing(level, first);
+        return plot != null && plot == BRIDGE.containing(level, second);
+    }
+
     public static boolean isPlotChunk(Level level, int chunkX, int chunkZ) {
         return BRIDGE != null && level != null && BRIDGE.contains(level, chunkX, chunkZ);
     }
@@ -62,8 +68,9 @@ public final class MovingRadioPositions {
     static Object plotContainer(ServerLevel level) {
         if (PLOTS == null || PLOTS.unavailable) return null;
         try {
-            return PLOTS.containerHolder.isInstance(level) ? PLOTS.container.invoke(level) : null;
-        } catch (ReflectiveOperationException | LinkageError failure) {
+            return PLOTS.container.invoke(level);
+        } catch (Throwable failure) {
+            if (failure instanceof Error error && !(error instanceof LinkageError)) throw error;
             return null;
         }
     }
@@ -116,12 +123,23 @@ public final class MovingRadioPositions {
 
     private static Bridge loadBridge() {
         try {
-            Class.forName("dev.ryanhcode.sable.Sable");
-            Class<?> api = Class.forName("dev.ryanhcode.sable.companion.SableCompanion");
-            Field instance = api.getField("INSTANCE");
-            return new Bridge(instance.get(null),
-                    api.getMethod("getContaining", Level.class, int.class, int.class),
-                    api.getMethod("projectOutOfSubLevel", Level.class, Position.class));
+            Class<?> sable = Class.forName("dev.ryanhcode.sable.Sable");
+            try {
+                Class<?> api = Class.forName("dev.ryanhcode.sable.ActiveSableCompanion");
+                Class<?> subLevel = Class.forName("dev.ryanhcode.sable.sublevel.SubLevel");
+                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                Object helper = sable.getField("HELPER").get(null);
+                return new Bridge(lookup.findVirtual(api, "getContaining",
+                                MethodType.methodType(subLevel, Level.class, Vec3i.class)).bindTo(helper),
+                        lookup.findVirtual(api, "projectOutOfSubLevel",
+                                MethodType.methodType(Vec3.class, Level.class, Vec3.class)).bindTo(helper), true);
+            } catch (ReflectiveOperationException | LinkageError olderSable) {
+                Class<?> api = Class.forName("dev.ryanhcode.sable.companion.SableCompanion");
+                Object helper = api.getField("INSTANCE").get(null);
+                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                return new Bridge(lookup.unreflect(api.getMethod("getContaining", Level.class, int.class, int.class)).bindTo(helper),
+                        lookup.unreflect(api.getMethod("projectOutOfSubLevel", Level.class, Position.class)).bindTo(helper), false);
+            }
         } catch (ClassNotFoundException absent) {
             return null;
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
@@ -132,19 +150,19 @@ public final class MovingRadioPositions {
 
     private static Plots loadPlots() {
         try {
-            // Inspect the server-safe holder interface instead of SubLevelContainer's methods.
-            // The container also declares a ClientLevel overload, and getMethod() on that
-            // class asks NeoForge to load ClientLevel even on a dedicated server.
-            Class<?> containerHolder = Class.forName("dev.ryanhcode.sable.mixinterface.plot.SubLevelContainerHolder");
             Class<?> container = Class.forName("dev.ryanhcode.sable.api.sublevel.SubLevelContainer");
+            Class<?> serverContainer = Class.forName("dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer");
             Class<?> subLevel = Class.forName("dev.ryanhcode.sable.sublevel.SubLevel");
             Class<?> plot = Class.forName("dev.ryanhcode.sable.sublevel.plot.LevelPlot");
             Class<?> holder = Class.forName("dev.ryanhcode.sable.sublevel.plot.PlotChunkHolder");
             // Resolve only this public method. Class.getMethod() enumerates all
             // methods, including Sable's ClientLevel overloads on this class.
-            MethodHandle allSubLevels = MethodHandles.publicLookup().findVirtual(container,
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            MethodHandle getContainer = lookup.findStatic(container, "getContainer",
+                    MethodType.methodType(serverContainer, ServerLevel.class));
+            MethodHandle allSubLevels = lookup.findVirtual(serverContainer,
                     "getAllSubLevels", MethodType.methodType(List.class));
-            return new Plots(containerHolder, containerHolder.getMethod("sable$getPlotContainer"),
+            return new Plots(getContainer,
                     allSubLevels, subLevel.getMethod("getPlot"),
                     plot.getMethod("getLoadedChunks"), holder.getMethod("getChunk"));
         } catch (ClassNotFoundException absent) {
@@ -156,36 +174,43 @@ public final class MovingRadioPositions {
     }
 
     private static final class Bridge {
-        private final Object companion;
-        private final Method containing, project;
+        private final MethodHandle containing, project;
+        private final boolean blockLookup;
         private boolean unavailable;
 
-        private Bridge(Object companion, Method containing, Method project) {
-            this.companion = companion;
+        private Bridge(MethodHandle containing, MethodHandle project, boolean blockLookup) {
             this.containing = containing;
             this.project = project;
+            this.blockLookup = blockLookup;
         }
 
         private boolean contains(Level level, BlockPos pos) {
-            return contains(level, pos.getX() >> 4, pos.getZ() >> 4);
+            return containing(level, pos) != null;
         }
 
         private boolean contains(Level level, int chunkX, int chunkZ) {
-            if (unavailable) return false;
+            return contains(level, new BlockPos(chunkX << 4, level.getMinBuildHeight(), chunkZ << 4));
+        }
+
+        private Object containing(Level level, BlockPos pos) {
+            if (unavailable) return null;
             try {
-                return containing.invoke(companion, level, chunkX, chunkZ) != null;
-            } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+                if (blockLookup) return containing.invoke(level, pos);
+                return containing.invoke(level, pos.getX() >> 4, pos.getZ() >> 4);
+            } catch (Throwable failure) {
+                if (failure instanceof Error error && !(error instanceof LinkageError)) throw error;
                 unavailable = true;
                 Radio.LOGGER.warn("Sable radio position integration stopped: {}", failure.toString());
-                return false;
+                return null;
             }
         }
 
         private Vec3 project(Level level, Vec3 pos) {
             if (unavailable) return pos;
             try {
-                return (Vec3) project.invoke(companion, level, pos);
-            } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+                return (Vec3) project.invoke(level, pos);
+            } catch (Throwable failure) {
+                if (failure instanceof Error error && !(error instanceof LinkageError)) throw error;
                 unavailable = true;
                 Radio.LOGGER.warn("Sable radio position integration stopped: {}", failure.toString());
                 return pos;
@@ -194,13 +219,11 @@ public final class MovingRadioPositions {
     }
 
     private static final class Plots {
-        private final Class<?> containerHolder;
-        private final Method container, plot, loadedChunks, chunk;
-        private final MethodHandle subLevels;
+        private final Method plot, loadedChunks, chunk;
+        private final MethodHandle container, subLevels;
         private boolean unavailable;
 
-        private Plots(Class<?> containerHolder, Method container, MethodHandle subLevels, Method plot, Method loadedChunks, Method chunk) {
-            this.containerHolder = containerHolder;
+        private Plots(MethodHandle container, MethodHandle subLevels, Method plot, Method loadedChunks, Method chunk) {
             this.container = container;
             this.subLevels = subLevels;
             this.plot = plot;
@@ -221,7 +244,6 @@ public final class MovingRadioPositions {
         private List<LevelChunk> loadedChunks(ServerLevel level) {
             if (unavailable) return List.of();
             try {
-                if (!containerHolder.isInstance(level)) return List.of();
                 Object owner = container.invoke(level);
                 if (owner == null) return List.of();
                 List<LevelChunk> result = new ArrayList<>();

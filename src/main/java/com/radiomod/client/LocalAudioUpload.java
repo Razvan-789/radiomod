@@ -2,6 +2,7 @@ package com.radiomod.client;
 
 import com.radiomod.Radio;
 import com.radiomod.network.UploadAudioChunkPayload;
+import com.radiomod.network.AudioLibraryActionPayload;
 import com.radiomod.server.AudioUploadManager;
 import java.io.File;
 import java.io.IOException;
@@ -84,6 +85,83 @@ public final class LocalAudioUpload {
                 BUSY.set(false);
             }
         }, "radio-local-audio-upload");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    public static void choosePlaylistCsv(int containerId) {
+        if (!BUSY.compareAndSet(false, true)) {
+            message("A file picker or upload is already in progress");
+            return;
+        }
+        Thread worker = new Thread(() -> {
+            try {
+                String selected = TinyFileDialogs.tinyfd_openFileDialog("Choose playlist CSV", null, null, null, false);
+                if (selected == null) return;
+                var file = java.nio.file.Path.of(selected);
+                String filename = file.getFileName().toString();
+                if (!filename.toLowerCase(Locale.ROOT).endsWith(".csv")) throw new IOException("Choose a CSV file");
+                byte[] bytes;
+                try (var input = Files.newInputStream(file)) {
+                    bytes = input.readNBytes(AudioLibraryActionPayload.MAX_CSV_BYTES + 1);
+                }
+                if (bytes.length > AudioLibraryActionPayload.MAX_CSV_BYTES) throw new IOException("CSV exceeds 64 KiB");
+                String csv = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                        .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+                String name = filename.substring(0, Math.min(80, filename.length() - 4));
+                Minecraft minecraft = Minecraft.getInstance();
+                minecraft.execute(() -> {
+                    if (minecraft.player == null || minecraft.player.containerMenu.containerId != containerId) return;
+                    PacketDistributor.sendToServer(new AudioLibraryActionPayload(containerId, "csv", csv, name, 0));
+                });
+            } catch (IOException | RuntimeException failure) {
+                message("CSV import failed: " + failure.getMessage());
+            } finally {
+                BUSY.set(false);
+            }
+        }, "radio-csv-picker");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    public static void chooseLogo(net.minecraft.client.gui.screens.Screen parent, int containerId,
+                                  int ensemble, int service, String sid, boolean mot) {
+        if (!BUSY.compareAndSet(false, true)) return;
+        Thread worker = new Thread(() -> {
+            try {
+                String selected = TinyFileDialogs.tinyfd_openFileDialog("Choose DAB logo", null, null, null, false);
+                if (selected == null) return;
+                byte[] bytes;
+                try (var input = Files.newInputStream(java.nio.file.Path.of(selected))) {
+                    bytes = input.readNBytes(8 * 1024 * 1024 + 1);
+                }
+                if (bytes.length > 8 * 1024 * 1024) throw new IOException("Image exceeds 8 MiB");
+                var image = com.radiomod.server.DabLogoStorage.decode(bytes, 4096);
+                double scale = Math.min(1, 128.0 / Math.max(image.getWidth(), image.getHeight()));
+                var logo = new java.awt.image.BufferedImage(Math.max(1, (int) Math.round(image.getWidth() * scale)),
+                        Math.max(1, (int) Math.round(image.getHeight() * scale)), java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                var graphics = logo.createGraphics();
+                try {
+                    graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                            java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    graphics.drawImage(image, 0, 0, logo.getWidth(), logo.getHeight(), null);
+                } finally {
+                    graphics.dispose();
+                }
+                var output = new java.io.ByteArrayOutputStream();
+                javax.imageio.ImageIO.write(logo, "png", output);
+                Minecraft minecraft = Minecraft.getInstance();
+                minecraft.execute(() -> {
+                    if (minecraft.screen == parent)
+                        PacketDistributor.sendToServer(new com.radiomod.network.DabLogoPayload(containerId,
+                                ensemble, service, sid, mot, output.toByteArray()));
+                });
+            } catch (IOException | RuntimeException failure) {
+                message("Logo upload failed: " + failure.getMessage());
+            } finally {
+                BUSY.set(false);
+            }
+        }, "radio-logo-picker");
         worker.setDaemon(true);
         worker.start();
     }

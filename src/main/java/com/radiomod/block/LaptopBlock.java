@@ -64,6 +64,8 @@ public final class LaptopBlock extends WebserverBlock {
         var tag = laptop.saveWithoutMetadata(laptop.getLevel().registryAccess());
         // A physical antenna link belongs to the old position.
         tag.remove("AntennaPos");
+        tag.remove("AntennaPosOffset");
+        tag.remove("AntennaPosFull");
         BlockItem.setBlockEntityData(stack, laptop.getType(), tag);
     }
 }

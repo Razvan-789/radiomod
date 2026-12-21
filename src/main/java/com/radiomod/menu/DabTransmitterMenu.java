@@ -34,7 +34,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     public static final int BUTTON_PRESET_LOAD_BASE = 110;
     private static final int BUTTON_SET_FREQUENCY_BASE = 1_000_000;
     private static final int BUTTON_SET_POWER_BASE = 2_000_000;
-    private static final int BUTTON_SET_ENSEMBLE_ID_BASE = 3_000_000;
+    private static final int LEGACY_ENSEMBLE_ID_BASE = 3_000_000;
     private static final int BUTTON_SET_TII_BASE = 4_000_000;
     private static final int ENSEMBLE_NAME_MAX_LENGTH = 32;
     private static final int SERVER_LABEL_MAX_LENGTH = 40;
@@ -154,11 +154,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
             return true;
         }
 
-        if (id >= BUTTON_SET_ENSEMBLE_ID_BASE) {
-            blockEntity.setEnsembleId(id - BUTTON_SET_ENSEMBLE_ID_BASE);
-            broadcastChanges();
-            return true;
-        }
+        if (id >= LEGACY_ENSEMBLE_ID_BASE) return false;
 
         if (id >= BUTTON_SET_POWER_BASE) {
             blockEntity.setPowerW(id - BUTTON_SET_POWER_BASE);
@@ -244,9 +240,6 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
         return BUTTON_SET_POWER_BASE + powerW;
     }
 
-    public static int encodeSetEnsembleIdButtonId(int ensembleId) {
-        return BUTTON_SET_ENSEMBLE_ID_BASE + ensembleId;
-    }
 
     public static int encodeSetTiiButtonId(int code) {
         return BUTTON_SET_TII_BASE + code;
@@ -311,7 +304,7 @@ public class DabTransmitterMenu extends AbstractContainerMenu implements SiteNam
     }
 
     public int getEnsembleId() {
-        return ensembleIdSlot.get();
+        return ensembleIdSlot.get() & 0xFFFF;
     }
 
     public DabVersion getDabVersion() {

@@ -20,6 +20,7 @@ public final class ReceptionEnvironment {
     private ReceptionEnvironment() { }
 
     public static synchronized Sample sample(Level level, Vec3 receiver) {
+        if (OrbitFm.isOrbit(level)) return new Sample(4.5);
         BlockPos pos = BlockPos.containing(receiver);
         Cache cache = CACHE.computeIfAbsent(level, ignored -> new Cache());
         long period = level.getGameTime() / 10;

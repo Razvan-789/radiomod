@@ -45,6 +45,7 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
     private EditBox dlsTextInput;
     private EditBox dlsUrlInput;
     private Button encodingButton;
+    private Button tiiEditorButton;
     private EditBox motUrlInput;
     private EditBox streamUrlInput;
     private Button streamHistoryButton;
@@ -76,6 +77,10 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
             if (stationDirty) saveStationForm();
             minecraft.setScreen(new DabEncodingScreen(this, menu, menu.getMode() == DabServerMenu.MODE_STATION_DETAIL));
         }).bounds(left + 288, top + 8, 96, 20).build());
+
+        tiiEditorButton = addRenderableWidget(Button.builder(Component.literal("TII editor"), button ->
+                minecraft.setScreen(new DabTiiEditorScreen(this, menu)))
+                .bounds(left + 390, top + 8, 98, 20).build());
 
         backButton = addRenderableWidget(Button.builder(Component.translatable("screen.radio.back"), button -> click(DabServerMenu.BUTTON_BACK))
                 .bounds(left + 12, top + 8, 60, 20).build());
@@ -372,6 +377,10 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         boolean detail = mode == DabServerMenu.MODE_STATION_DETAIL;
         backButton.visible = !ensembles;
         renameMuxButton.visible = stations || detail;
+        renameMuxButton.setX(leftPos + (stations ? 16 : 390));
+        renameMuxButton.setY(topPos + (stations ? 268 : 8));
+        tiiEditorButton.visible = !detail;
+        tiiEditorButton.active = menu.getEnsembleCount() > 0;
         renameStationButton.visible = detail;
         for (int i = 0; i < ENSEMBLE_LIST_ROWS; i++) {
             String label = menu.getEnsembleListEntry(i);
@@ -413,7 +422,7 @@ public class DabServerScreen extends AbstractContainerScreen<DabServerMenu> {
         dlsTextInput.visible = detail && !menu.isStationDlsUrlMode();
         dlsUrlInput.visible = detail && menu.isStationDlsUrlMode();
         encodingButton.active = menu.getEnsembleCount() > 0 && (!detail || menu.getStationCount() > 0);
-        encodingButton.setMessage(Component.literal(detail ? "Service setup" : "MUX SPI"));
+        encodingButton.setMessage(Component.literal(detail ? "Service setup" : "MUX setup"));
         motUrlInput.visible = detail;
         streamUrlInput.visible = detail;
         uploadAudioButton.visible = detail;

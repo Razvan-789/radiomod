@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "radio:block/satellite_transmitter"
+    },
+    "facing=east": {
+      "model": "radio:block/satellite_transmitter",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "radio:block/satellite_transmitter",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "radio:block/satellite_transmitter",
+      "y": 270
+    }
+  }
+}

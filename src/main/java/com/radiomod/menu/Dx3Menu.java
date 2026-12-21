@@ -2,7 +2,6 @@ package com.radiomod.menu;
 
 import com.radiomod.Radio;
 import com.radiomod.signal.SignalMath;
-import com.radiomod.signal.DabSfnReception;
 import com.radiomod.item.RadioItem;
 import com.radiomod.item.TechnisatRadioItem;
 import com.radiomod.blockentity.Dx3ReceiverBlockEntity;
@@ -81,7 +80,11 @@ public class Dx3Menu extends AbstractContainerMenu {
     }
 
     public Dx3Menu(int containerId, Inventory inventory, Player player, boolean technisat) {
-        super(technisat ? Radio.TECHNISAT_MENU.get() : Radio.DX3_MENU.get(), containerId);
+        this(containerId, inventory, player, technisat, technisat ? Radio.TECHNISAT_MENU.get() : Radio.DX3_MENU.get());
+    }
+
+    public Dx3Menu(int containerId, Inventory inventory, Player player, boolean technisat, MenuType<?> type) {
+        super(type, containerId);
         this.player = player;
         receiverPos = null;
         this.technisat = technisat;
@@ -143,30 +146,7 @@ public class Dx3Menu extends AbstractContainerMenu {
         lastTiiMapTick = viewer.tickCount;
         var block = receiver();
         if (isReceiver() && block == null) return;
-        boolean dab = block == null ? RadioItem.isDx3Selected(viewer) && RadioItem.getMode(viewer) == RadioItem.MODE_DAB
-                : block.isDab();
-        var level = viewer.serverLevel();
-        var point = block == null ? viewer.position() : block.receptionPoint();
-        int frequency = dab ? DabChannel.byIndex(block == null
-                ? RadioItem.getDabChannelIndex(viewer) : block.getChannelIndex()).frequencyKhz() : 0;
-        var group = dab ? tunedTiiGroup(viewer, block, point, frequency) : null;
-        com.radiomod.server.TiiMap.send(viewer, request, level, point, frequency, group,
-                block == null ? 0 : block.receiverLossDb());
-    }
-
-    private DabSfnReception.Group tunedTiiGroup(ServerPlayer viewer, Dx3ReceiverBlockEntity block,
-                                                net.minecraft.world.phys.Vec3 point, int frequency) {
-        String mux = block == null ? RadioItem.getDabStationMux(viewer) : block.getMux();
-        String sid = block == null ? RadioItem.getDabStationSid(viewer) : block.getSid();
-        int overhead = SignalMath.countOverheadBlocks(viewer.level(), point);
-        var groups = block == null ? DabSfnReception.scan(viewer, overhead, frequency)
-                : DabSfnReception.scan(viewer.level(), point, overhead, frequency, false,
-                        block.getAntennaPos(), block.getBlockPos());
-        return groups.stream().filter(group -> group.frequencyKhz() == frequency
-                && (mux.isBlank() || mux.equals(group.ensemble().name()))
-                && (sid.isBlank() || group.ensemble().stations().stream()
-                        .anyMatch(station -> sid.equalsIgnoreCase(station.sid()))))
-                .max(java.util.Comparator.comparingDouble(DabSfnReception.Group::signalDbuv)).orElse(null);
+        com.radiomod.server.TiiMap.sendDx3(viewer, request, block);
     }
 
     private Dx3ReceiverBlockEntity receiver() {
@@ -219,7 +199,7 @@ public class Dx3Menu extends AbstractContainerMenu {
         }
         if (!technisat && player instanceof ServerPlayer serverPlayer && player.tickCount - lastScanTick >= 20) {
             lastScanTick = player.tickCount;
-            List<Dx3Station> current = Dx3Catalog.scan(player);
+            List<Dx3Station> current = portableCatalog();
             int hash = catalogHash(current);
             stations = current;
             if (!sentCatalog || hash != lastCatalogHash || player.tickCount - lastSentTick >= 200) {
@@ -331,7 +311,7 @@ public class Dx3Menu extends AbstractContainerMenu {
                 TechnisatRadioItem.storeDrmScan(player, TechnisatReception.scanDrm(player));
                 stations = technisatVisible(null);
             } else {
-                stations = Dx3Catalog.scan(player);
+                stations = portableCatalog();
                 if (technisat) {
                     TechnisatRadioItem.storeScan(player,
                             stations.stream().filter(Dx3Station::dab).toList());
@@ -351,7 +331,7 @@ public class Dx3Menu extends AbstractContainerMenu {
     private void startDabScan() {
         Dx3ReceiverBlockEntity be = receiver();
         if (isReceiver() && be == null || !(player instanceof ServerPlayer serverPlayer)) return;
-        scanCandidates = (isReceiver() ? Dx3ReceiverCatalog.scan(be) : Dx3Catalog.scan(player))
+        scanCandidates = (isReceiver() ? Dx3ReceiverCatalog.scan(be) : Dx3Catalog.scan(player, getType() != Radio.DASHBOARD_MENU.get()))
                 .stream().filter(Dx3Station::dab)
                 .sorted(Comparator.comparingInt(Dx3Station::tuning)).limit(128).toList();
         scanFound.clear();
@@ -493,7 +473,7 @@ public class Dx3Menu extends AbstractContainerMenu {
                 int mode = radio != null ? radio.getRadioMode() : RadioItem.getMode(player);
                 if (mode != RadioItem.MODE_FM) return;
                 int current = be != null ? be.getFrequencyKhz() : RadioItem.getFrequencyKhz(player);
-                List<Integer> frequencies = (be != null ? Dx3ReceiverCatalog.scan(be) : Dx3Catalog.scan(player))
+                List<Integer> frequencies = (be != null ? Dx3ReceiverCatalog.scan(be) : Dx3Catalog.scan(player, getType() != Radio.DASHBOARD_MENU.get()))
                         .stream().filter(station -> !station.dab()).map(Dx3Station::tuning)
                         .distinct().sorted().toList();
                 if (frequencies.isEmpty()) return;
@@ -522,9 +502,14 @@ public class Dx3Menu extends AbstractContainerMenu {
                 : sample.signalDbuv() < 55 ? 4 : 5;
         return new SyncDx3PlayerPayload(containerId, true,
                 tx.getShortLabel().isBlank() ? tx.getServiceLabel() : tx.getShortLabel(),
-                tx.getServiceLabel(), tx.getTextMessage(), 0, bars, false, "",
+                tx.getServiceLabel(), tx.getBroadcastText(), 0, bars, false, "",
                 tx.getOpusBitrateKbps(), "DRM " + "ABCD".charAt(Math.max(0, Math.min(3, tx.getMode()))),
                 false, tx.getLic());
+    }
+
+    private List<Dx3Station> portableCatalog() {
+        boolean dashboard = getType() == Radio.DASHBOARD_MENU.get();
+        return Dx3Catalog.scan(player, !dashboard, dashboard);
     }
 
     public List<Dx3Station> getStations() {
@@ -610,6 +595,17 @@ public class Dx3Menu extends AbstractContainerMenu {
         if (player.level().isClientSide()) {
             return;
         }
+        if (index == -1 && getType() == Radio.DASHBOARD_MENU.get() && selection.dab()
+                && selection.tuning() >= 0 && selection.tuning() < DabChannel.size()) {
+            RadioItem.setDx3Selected(player, true);
+            RadioItem.setMode(player, RadioItem.MODE_DAB);
+            RadioItem.setDabChannelIndex(player, selection.tuning());
+            RadioItem.setDabStation(player, selection.mux(), selection.sid());
+            RadioItem.setDx3FmPi(player, "");
+            RadioItem.setDx3LinkId(player, "");
+            lastPlayerInfoTick = -1000;
+            return;
+        }
         if (index < 0 || index >= stations.size()) {
             if (!technisat) requestCatalog();
             return;
@@ -632,7 +628,7 @@ public class Dx3Menu extends AbstractContainerMenu {
                         : selected.dab() ? TechnisatReception.visible(player, List.of(selected))
                                 : TechnisatReception.visibleDrm(player, List.of(selected))
                 : isReceiver() ? be == null ? List.<Dx3Station>of() : Dx3ReceiverCatalog.scan(be)
-                        : Dx3Catalog.scan(player)).stream().filter(selected::sameStation).findFirst().orElse(null);
+                        : Dx3Catalog.scan(player, getType() != Radio.DASHBOARD_MENU.get())).stream().filter(selected::sameStation).findFirst().orElse(null);
         if (current == null) {
             if (!technisat) requestCatalog();
             return;
@@ -656,7 +652,7 @@ public class Dx3Menu extends AbstractContainerMenu {
             RadioItem.setDabChannelIndex(player, selected.fmPlus() ? 0 : selected.tuning());
             RadioItem.setDabStation(player, selected.mux(), selected.sid());
             RadioItem.setDx3FmPi(player, "");
-            RadioItem.setDx3LinkId(player, technisat ? "" : selected.sid());
+            RadioItem.setDx3LinkId(player, technisat || getType() == Radio.DASHBOARD_MENU.get() ? "" : selected.sid());
         } else if (technisat && technisatMode == RadioItem.MODE_DRM) {
             RadioItem.setDx3Selected(player, true);
             RadioItem.setMode(player, RadioItem.MODE_DRM);
@@ -666,7 +662,7 @@ public class Dx3Menu extends AbstractContainerMenu {
             RadioItem.setMode(player, RadioItem.MODE_FM);
             RadioItem.setFrequencyKhz(player, current.tuning());
             RadioItem.setDx3FmPi(player, selected.sid());
-            RadioItem.setDx3LinkId(player, selected.sid());
+            RadioItem.setDx3LinkId(player, getType() == Radio.DASHBOARD_MENU.get() ? "" : selected.sid());
         }
         if (player instanceof ServerPlayer serverPlayer) {
             sendPlayerInfo(serverPlayer);
@@ -727,12 +723,38 @@ public class Dx3Menu extends AbstractContainerMenu {
 
     public static int pinHudButton(boolean pinned) { return pinned ? PIN_HUD : UNPIN_HUD; }
 
+    public static final int DASHBOARD_FM = 1_000_000, DASHBOARD_DAB = 2_000_000;
+    private static final int DASHBOARD_MUTE = 73, DASHBOARD_UNMUTE = 74;
+
+    public static int dashboardMuteButton(boolean muted) { return muted ? DASHBOARD_MUTE : DASHBOARD_UNMUTE; }
+
+    private boolean dashboardAction(Player player, int id) {
+        if (id == DASHBOARD_MUTE || id == DASHBOARD_UNMUTE) {
+            RadioItem.setMuted(player, id == DASHBOARD_MUTE);
+            return true;
+        }
+        if (id >= DASHBOARD_FM + 65_000 && id <= DASHBOARD_FM + 108_000) {
+            RadioItem.setMode(player, RadioItem.MODE_FM);
+            RadioItem.setFrequencyKhz(player, id - DASHBOARD_FM);
+        } else if (id >= DASHBOARD_DAB && id < DASHBOARD_DAB + DabChannel.size()) {
+            RadioItem.setMode(player, RadioItem.MODE_DAB);
+            RadioItem.setDabChannelIndex(player, id - DASHBOARD_DAB);
+        } else return false;
+        RadioItem.setDx3Selected(player, true);
+        RadioItem.setDabStation(player, "", "");
+        RadioItem.setDx3FmPi(player, "");
+        RadioItem.setDx3LinkId(player, "");
+        lastPlayerInfoTick = -1000;
+        return true;
+    }
+
     @Override public boolean clickMenuButton(Player player, int id) {
         if ((id == PIN_HUD || id == UNPIN_HUD) && !isReceiver() && player instanceof ServerPlayer serverPlayer) {
             RadioItem.setDx3Pinned(player, id == PIN_HUD);
             SyncDx3LogoPayload.clearHud(serverPlayer);
             return true;
         }
+        if (getType() == Radio.DASHBOARD_MENU.get() && dashboardAction(player, id)) return true;
         if (id == RESET_SPI_CACHE && player instanceof ServerPlayer serverPlayer && stillValid(player)) {
             artworkReceiver(serverPlayer).resetSpi(serverPlayer, artworkRadioType());
             sendArtwork(serverPlayer, null);

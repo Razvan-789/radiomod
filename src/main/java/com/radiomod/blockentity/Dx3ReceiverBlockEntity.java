@@ -114,7 +114,7 @@ public class Dx3ReceiverBlockEntity extends BlockEntity {
 
     @Override protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
-        if (antennaPos != null) tag.putLong("AntennaPos", antennaPos.asLong());
+        AntennaLink.save(tag, "AntennaPos", this, antennaPos);
         tag.putBoolean("Dab", dab);
         tag.putInt("FrequencyKhz", frequencyKhz);
         tag.putInt("ChannelIndex", channelIndex);
@@ -129,7 +129,7 @@ public class Dx3ReceiverBlockEntity extends BlockEntity {
 
     @Override protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
-        antennaPos = tag.contains("AntennaPos") ? BlockPos.of(tag.getLong("AntennaPos")) : null;
+        antennaPos = AntennaLink.load(tag, "AntennaPos", getBlockPos());
         dab = tag.getBoolean("Dab");
         frequencyKhz = com.radiomod.signal.SignalMath.clampFmFrequencyKhz(tag.getInt("FrequencyKhz"));
         channelIndex = com.radiomod.signal.DabChannel.clampIndex(tag.getInt("ChannelIndex"));

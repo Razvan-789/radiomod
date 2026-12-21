@@ -221,6 +221,17 @@ public class WebTabletMenu extends AbstractContainerMenu {
                     && level.getBlockEntity(pos) instanceof WebserverBlockEntity webserver ? webserver : null;
         } catch (IllegalArgumentException ignored) { return null; }
     }
+    private int lastTabletMapTick = -20;
+    private com.radiomod.network.TabletMapPayloads.View tabletMap;
+    public com.radiomod.network.TabletMapPayloads.View tabletMap() { return tabletMap; }
+    public void setTabletMap(com.radiomod.network.TabletMapPayloads.View view) { tabletMap = view; }
+
+    public void requestTabletMap(ServerPlayer viewer, com.radiomod.network.TabletMapPayloads.Request request) {
+        if (localConfig() || viewer.tickCount - lastTabletMapTick < 8) return;
+        lastTabletMapTick = viewer.tickCount;
+        com.radiomod.server.TabletMaps.send(viewer, request);
+    }
+
     private int lastTiiMapTick = -20;
 
     public void requestTiiMap(ServerPlayer viewer, com.radiomod.network.RequestTiiMapPayload request) {

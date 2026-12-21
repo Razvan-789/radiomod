@@ -7,6 +7,9 @@ import com.radiomod.blockentity.DrmTransmitterBlockEntity;
 import com.radiomod.blockentity.TransmitterBlockEntity;
 import com.radiomod.blockentity.VorTransmitterBlockEntity;
 import com.radiomod.blockentity.WebserverBlockEntity;
+import com.radiomod.server.TerrainSurvey;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.nbt.CompoundTag;
 import com.radiomod.network.SyncSpectrumPayload;
 import com.radiomod.server.ServerAudioProxy;
@@ -24,6 +27,7 @@ import net.minecraft.server.level.ServerLevel;
 
 /** Server-owned tuning and received transmitter readings. Visual noise is client-only. */
 public final class SpectrumAnalyserState {
+    public static final int SAT_BAND = 5;
     public static final String ANTENNA_REQUIRED = "Link an antenna to the laptop";
     private static final Map<UUID, Settings> SETTINGS = new HashMap<>();
     private static SyncSpectrumPayload clientSnapshot;
@@ -32,12 +36,12 @@ public final class SpectrumAnalyserState {
     private SpectrumAnalyserState() { }
 
     public static final class Settings {
-        public int band = 1; // FM, DAB, DRM, VOR, ADS-B; selected by frequency
+        public int band = 1; // FM, DAB, DRM, VOR, ADS-B, SAT; selected by frequency
         public int selectedService;
         private boolean fmDataOnly;
-        public final int[] centers = {101_700, 220_352, 1_000, 113_000, 1_090_000};
-        public final int[] spans = {2_000, 4_000, 100, 2_000, 2_000};
-        public final int[] bandwidths = {200, 1_536, 10, 50, 1_000};
+        public final int[] centers = {101_700, 220_352, 1_000, 113_000, 1_090_000, 136_500};
+        public final int[] spans = {2_000, 4_000, 100, 2_000, 2_000, 100};
+        public final int[] bandwidths = {200, 1_536, 10, 50, 1_000, 10};
 
         public CompoundTag save() {
             var tag = new CompoundTag();
@@ -93,18 +97,19 @@ public final class SpectrumAnalyserState {
         if (khz >= 140 && khz <= 30_000) return 2;
         if (khz >= 65_000 && khz < 108_000) return 0;
         if (khz >= 108_000 && khz <= 117_950) return 3;
+        if (khz >= SatelliteReception.MIN_KHZ && khz <= SatelliteReception.MAX_KHZ) return SAT_BAND;
         if (khz >= 174_000 && khz <= 240_000) return 1;
         if (khz >= 1_089_000 && khz <= 1_091_000) return 4;
         return -1;
     }
-    public static int min(int band) { return new int[]{65_000, 174_000, 140, 108_000, 1_089_000}[band]; }
-    public static int max(int band) { return new int[]{107_999, 240_000, 30_000, 117_950, 1_091_000}[band]; }
-    public static int minSpan(int band) { return new int[]{500, 2_000, 25, 500, 500}[band]; }
-    public static int maxSpan(int band) { return new int[]{10_000, 12_000, 5_000, 10_000, 5_000}[band]; }
-    public static int minBandwidth(int band) { return new int[]{50, 500, 5, 25, 250}[band]; }
-    public static int maxBandwidth(int band) { return new int[]{1_000, 2_000, 20, 200, 2_000}[band]; }
-    public static int bandwidthStep(int band) { return new int[]{50, 250, 5, 25, 250}[band]; }
-    public static int tuneStep(int band) { return new int[]{100, 100, 5, 50, 1_000}[band]; }
+    public static int min(int band) { return new int[]{65_000, 174_000, 140, 108_000, 1_089_000, SatelliteReception.MIN_KHZ}[band]; }
+    public static int max(int band) { return new int[]{107_999, 240_000, 30_000, 117_950, 1_091_000, SatelliteReception.MAX_KHZ}[band]; }
+    public static int minSpan(int band) { return new int[]{500, 2_000, 25, 500, 500, 25}[band]; }
+    public static int maxSpan(int band) { return new int[]{10_000, 12_000, 5_000, 10_000, 5_000, 2_000}[band]; }
+    public static int minBandwidth(int band) { return new int[]{50, 500, 5, 25, 250, 5}[band]; }
+    public static int maxBandwidth(int band) { return new int[]{1_000, 2_000, 20, 200, 2_000, 50}[band]; }
+    public static int bandwidthStep(int band) { return new int[]{50, 250, 5, 25, 250, 5}[band]; }
+    public static int tuneStep(int band) { return new int[]{100, 100, 5, 50, 1_000, 5}[band]; }
     public static void tune(Settings s, int khz) {
         int band = bandFor(khz);
         if (band < 0) return;
@@ -149,6 +154,8 @@ public final class SpectrumAnalyserState {
         int dabCorrection = 2;
         int drmBitrate = 32;
         List<SyncSpectrumPayload.Service> services = new ArrayList<>();
+        BlockEntity tunedDigital = null;
+        String playbackLabel = "";
         TransmitterBlockEntity tunedFm = null;
         BlockPos tunedFmPos = null;
         List<SyncSpectrumPayload.Carrier> carriers = new ArrayList<>();
@@ -169,7 +176,9 @@ public final class SpectrumAnalyserState {
             }
             if (selected != null) {
                 var tx = selected.transmitter();
-                serviceInfo = selected.ensemble().name() + "  TII " + tx.getTiiCode();
+                serviceInfo = selected.ensemble().name();
+                var tii = selected.tiiSignals();
+                if (!tii.isEmpty()) serviceInfo += "  TII " + tii.getFirst().code();
                 List<DabServerBlockEntity.DabStationDefinition> stations = selected.ensemble().stations();
                 s.selectedService = Math.clamp(s.selectedService, 0, Math.max(0, stations.size() - 1));
                 for (int i = 0; i < Math.min(32, stations.size()); i++) {
@@ -183,7 +192,11 @@ public final class SpectrumAnalyserState {
                     var station = stations.get(s.selectedService);
                     var protection = station.protection(tx);
                     signalPresent = protection.decodeState(selected.signalDbuv(), selected.snrDb()) > 0;
-                    if (signalPresent) sourceUrl = station.streamUrl().trim();
+                    if (signalPresent) {
+                        sourceUrl = station.streamUrl().trim();
+                        tunedDigital = tx;
+                        playbackLabel = station.label();
+                    }
                     dabCorrection = protection.ordinal();
                     dabPlus = station.version(tx) == DabVersion.DAB_PLUS;
                     dabBitrate = station.audioKbps(tx);
@@ -199,7 +212,7 @@ public final class SpectrumAnalyserState {
                 double strength = FmReception.signal(level, tx, receiver, tx.getFrequencyKhz(), overhead, underwater) + rxGain;
                 carriers.add(new SyncSpectrumPayload.Carrier(tx.getFrequencyKhz(), 180,
                         (int) Math.round(strength * 10), 0));
-                if (tx.fmPlus.enabled) {
+                if (tx.fmPlus.enabled && !OrbitFm.isOrbit(level)) {
                     var plus = tx.fmPlus;
                     int bands = FmSidebandInterference.sidebandCount(plus);
                     int width = FmSidebandInterference.sidebandWidth(plus);
@@ -241,10 +254,12 @@ public final class SpectrumAnalyserState {
                         if (signalPresent) {
                             sourceUrl = tx.getStreamUrl() == null ? "" : tx.getStreamUrl().trim();
                             drmBitrate = tx.getOpusBitrateKbps();
+                            tunedDigital = tx;
+                            playbackLabel = tx.getServiceLabel();
                             serviceInfo = "LIC " + (tx.getLic().isBlank() ? "—" : tx.getLic()) + "  "
                                     + tx.getServiceLabel() + "  " + tx.getShortLabel()
                                     + "  Mode " + tx.getModeLabel() + "  " + tx.getOpusBitrateKbps()
-                                    + " kbps  " + tx.getTextMessage();
+                                    + " kbps  " + tx.getBroadcastText();
                         }
                     }
                 }
@@ -275,6 +290,30 @@ public final class SpectrumAnalyserState {
                 carriers.add(new SyncSpectrumPayload.Carrier(1_090_000, 1_000,
                         (int) Math.round(tunedSignal * 10), 4));
                 serviceInfo = "ADS-B  " + contacts.size() + " receivable transponders";
+            }
+        }
+        if (band == SAT_BAND && level instanceof ServerLevel serverLevel) {
+            boolean dish = SatelliteReception.dishLinked(laptop);
+            if (laptop != null && !dish) serviceInfo = "Link a Satellite Dish to decode SAT messages";
+            double strongest = Double.NEGATIVE_INFINITY;
+            double interference = Double.NEGATIVE_INFINITY;
+            SatelliteReception.Reading selected = null;
+            for (var tx : SatelliteReception.receive(serverLevel, receiver, dish, overhead)) {
+                if (Math.abs(tx.frequency() - center) > span / 2 + SatelliteReception.BANDWIDTH_KHZ) continue;
+                carriers.add(new SyncSpectrumPayload.Carrier(tx.frequency(), SatelliteReception.BANDWIDTH_KHZ,
+                        (int) Math.round(tx.signal() * 10), SAT_BAND));
+                if (2 * Math.abs(tx.frequency() - center) + SatelliteReception.BANDWIDTH_KHZ > s.bandwidths[band]) continue;
+                if (tx.signal() > strongest) {
+                    interference = strongest;
+                    strongest = tx.signal();
+                    selected = tx;
+                } else interference = Math.max(interference, tx.signal());
+            }
+            if (selected != null) {
+                tunedSignal = strongest;
+                signalPresent = (laptop == null || dish) && strongest - Math.max(floor, interference) >= 6;
+                if (signalPresent) serviceInfo = "SAT  " + selected.text();
+                else if (laptop == null || dish) serviceInfo = "SAT  ·  Waiting for decode";
             }
         }
         carriers.sort(Comparator.comparingInt(SyncSpectrumPayload.Carrier::signalTenths).reversed());
@@ -311,12 +350,12 @@ public final class SpectrumAnalyserState {
                 : band == 2 ? ServerAudioProxy.buildOpusEquivalentMp3ProxyToken(sourceUrl, drmBitrate)
                 : ServerAudioProxy.buildProxyToken(sourceUrl) : "";
         boolean digitalAudio = band == 1 || band == 2 || band == 0 && s.selectedService > 0 && !s.fmDataOnly;
-        if (band == 0 && digitalAudio && (tunedFm == null || !tunedFm.fmPlus.enabled)) {
+        if (band == 0 && digitalAudio && (tunedFm == null || !tunedFm.fmPlus.enabled || OrbitFm.isOrbit(level))) {
             signalPresent = false;
             audioUrl = "";
         }
         SyncSpectrumPayload.FmPlusReading plusReading = SyncSpectrumPayload.FmPlusReading.EMPTY;
-        if (band == 0 && tunedFm != null && tunedFm.fmPlus.enabled) {
+        if (band == 0 && tunedFm != null && tunedFm.fmPlus.enabled && !OrbitFm.isOrbit(level)) {
             var config = tunedFm.fmPlus;
             double digitalSignal = laptop == null ? FmPlusReception.signal(player, tunedFm)
                     : tunedSignal + environment.multipath() * 1.5 + config.injectionDb;
@@ -342,12 +381,19 @@ public final class SpectrumAnalyserState {
                 digitalAudio = !config.isDataOnly();
                 signalPresent = config.isDataOnly() ? tunedSignal > -12 : decoded;
                 sourceUrl = service.source();
+                playbackLabel = service.metadata().getString("name");
                 audioUrl = signalPresent && !sourceUrl.isBlank() ? service.token() : "";
                 if (digitalAudio) { tunedSignal = digitalSignal; snr = digitalSnr; }
                 serviceInfo = decoded ? (config.opus ? "eFM+ " : "FM+ ") + service.metadata().getString("name")
                         + " · " + service.radiotext() : "FM+ metadata unavailable";
                 if (serviceInfo.length() > 200) serviceInfo = serviceInfo.substring(0, 200);
             }
+        }
+        if (!audioUrl.isBlank() && player.tickCount % 20 == 0
+                && player instanceof ServerPlayer serverPlayer) {
+            if (playbackLabel.isBlank() && tunedFm != null) playbackLabel = Dx3Catalog.firstPsFrame(tunedFm);
+            TerrainSurvey.recordPlayback(serverPlayer,
+                    tunedFm != null ? tunedFm : tunedDigital, receiver, playbackLabel);
         }
         return new SyncSpectrumPayload(band, center, span, s.bandwidths[band],
                 (int) Math.round(floor * 10), (int) Math.round(captured * 10), overhead, List.copyOf(carriers),

@@ -15,6 +15,7 @@ public final class SignalNetwork {
     }
 
     public static synchronized void registerTransmitter(Level level, BlockPos pos) {
+        if (level.dimension().equals(OrbitFm.ORBIT)) return;
         if (TRANSMITTERS_BY_LEVEL.computeIfAbsent(level, ignored -> new HashSet<>()).add(pos.immutable())) {
             REVISIONS.merge(level, 1L, Long::sum);
         }

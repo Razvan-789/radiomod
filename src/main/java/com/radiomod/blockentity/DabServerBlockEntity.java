@@ -41,6 +41,7 @@ public class DabServerBlockEntity extends BlockEntity {
     private static final String KEY_LIC = "Lic";
     private static final String KEY_DLS_PLUS = "DlsPlus";
 
+    private static final int LEGACY_ENSEMBLE_ID = 0x03E9;
     private static final int MAX_ENSEMBLES = 16;
     private static final int MAX_STATIONS_PER_ENSEMBLE = 32;
 
@@ -176,11 +177,13 @@ public class DabServerBlockEntity extends BlockEntity {
         return ensembles.get(mux).capacityUnits(getMuxErrorCorrection(mux));
     }
 
-    public boolean configureSpi(int mux, int rate, DabErrorCorrection protection) {
+    public boolean configureMux(int mux, int ensembleId, int rate, DabErrorCorrection protection) {
+        if (ensembleId < 0 || ensembleId > 0xFFFF) return false;
         if (rate != 0 && rate != 32 && rate != 64 && rate != 128) return false;
         var ensemble = ensembles.get(mux);
         if (muxUnits(mux) - ensemble.spiProtection.capacityUnits(ensemble.spiRate)
                 + protection.capacityUnits(rate) > MUX_CAPACITY_UNITS) return false;
+        ensemble.ensembleId = ensembleId;
         ensemble.spiRate = rate;
         ensemble.spiProtection = protection;
         setChanged();
@@ -387,6 +390,7 @@ public class DabServerBlockEntity extends BlockEntity {
             CompoundTag ensembleTag = new CompoundTag();
             ensembleTag.putString(KEY_NAME, sanitizeEnsembleName(ensemble.name()));
             ensembleTag.putString(KEY_MUX_ID, ensemble.id().toString());
+            ensembleTag.putInt("EnsembleId", ensemble.ensembleId());
             ensembleTag.putInt("SpiRate", ensemble.spiRate);
             ensembleTag.putString("SpiProtection", ensemble.spiProtection.name());
             ListTag stationTags = new ListTag();
@@ -436,6 +440,8 @@ public class DabServerBlockEntity extends BlockEntity {
                         .getBytes(StandardCharsets.UTF_8));
             }
             DabEnsembleDefinition ensemble = new DabEnsembleDefinition(name, id);
+            ensemble.ensembleId = ensembleTag.contains("EnsembleId", Tag.TAG_INT)
+                    ? Math.clamp(ensembleTag.getInt("EnsembleId"), 0, 0xFFFF) : LEGACY_ENSEMBLE_ID;
             int spiRate = ensembleTag.getInt("SpiRate");
             ensemble.spiRate = spiRate == 32 || spiRate == 64 || spiRate == 128 ? spiRate : 0;
             var spiProtection = enumOrNull(DabErrorCorrection.class, ensembleTag.getString("SpiProtection"));
@@ -473,7 +479,9 @@ public class DabServerBlockEntity extends BlockEntity {
         if (ensembles.isEmpty()) {
             UUID id = UUID.nameUUIDFromBytes((getBlockPos().asLong() + ":0:MUX1")
                     .getBytes(StandardCharsets.UTF_8));
-            ensembles.add(new DabEnsembleDefinition("MUX1", id));
+            var legacyMux = new DabEnsembleDefinition("MUX1", id);
+            legacyMux.ensembleId = LEGACY_ENSEMBLE_ID;
+            ensembles.add(legacyMux);
         }
     }
 
@@ -588,6 +596,7 @@ public class DabServerBlockEntity extends BlockEntity {
     }
 
     public static final class DabEnsembleDefinition {
+        private int ensembleId;
         private int spiRate;
         private DabErrorCorrection spiProtection = DabErrorCorrection.EEP_3A;
         public int capacityUnits(DabErrorCorrection fallback) {
@@ -596,6 +605,7 @@ public class DabServerBlockEntity extends BlockEntity {
                             .capacityUnits(station.bitrateKbps())).sum();
         }
 
+        public int ensembleId() { return ensembleId; }
         public int spiRate() { return spiRate; }
         public DabErrorCorrection spiProtection() { return spiProtection; }
 
@@ -609,6 +619,7 @@ public class DabServerBlockEntity extends BlockEntity {
 
         private DabEnsembleDefinition(String name, UUID id) {
             this.id = id;
+            this.ensembleId = id.hashCode() & 0xFFFF;
             this.name = sanitizeEnsembleName(name);
         }
 

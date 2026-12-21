@@ -64,8 +64,6 @@ public final class SquaremapIntegration {
     private static final int[] FM_THRESHOLDS = {5, 25, 50, 75};
     // Increase this when the contour sampling formula or stored geometry changes.
     private static final int COVERAGE_CACHE_VERSION = 3;
-    private static final Color[] FM_COLORS = {new Color(30, 160, 226), new Color(51, 205, 108),
-            new Color(255, 204, 44), new Color(244, 83, 62)};
     private static final String[] ICONS = {"tx-lo.png", "tx-lo-sel.png", "tx-med.png",
             "tx-med-sel.png", "tx-hi.png", "tx-hi-sel.png"};
     private static final int[] ICON_SIZES = {19, 23, 27};
@@ -491,6 +489,36 @@ public final class SquaremapIntegration {
         return dimension + "|" + pos.asLong();
     }
 
+    private static int coverageBand(String kind, int band) {
+        return kind.equals("FM") ? band + 1 : kind.equals("DAB") ? 5 : 6;
+    }
+
+    static byte[] tabletCoverage(ServerLevel level, long position, int x, int z, int horizontal, int span,
+                                 int columns, int rows) {
+        CachedCoverage cached = COVERAGE_CACHE.get(coverageKey(level.dimension().location().toString(), BlockPos.of(position)));
+        if (cached == null) return new byte[0];
+        byte[] colors = {0, 1, 2, 3, 4, 5, 6};
+        var palette = new java.awt.image.IndexColorModel(8, colors.length, colors, colors, colors);
+        var image = new BufferedImage(columns, rows, BufferedImage.TYPE_BYTE_INDEXED, palette);
+        var graphics = image.createGraphics();
+        try {
+            graphics.scale(columns / (double) horizontal, rows / (double) span);
+            graphics.translate(-x, -z);
+            for (int band = 0; band < cached.areas.size(); band++) {
+                int index = coverageBand(cached.kind, band);
+                graphics.setColor(new Color(index, index, index));
+                graphics.fill(cached.areas.get(band));
+            }
+        } finally {
+            graphics.dispose();
+        }
+        byte[] packed = new byte[columns * rows];
+        var raster = image.getRaster();
+        for (int row = 0; row < rows; row++) for (int col = 0; col < columns; col++)
+            packed[row * columns + col] = (byte) raster.getSample(col, row, 0);
+        return packed;
+    }
+
     private static void addCoverage(MapWorld world, Layers layers, String dimension, Tx tx) {
         CachedCoverage cached = COVERAGE_CACHE.get(coverageKey(dimension, tx.pos));
         if (cached == null || !cached.kind.equals(tx.kind)) return;
@@ -501,7 +529,7 @@ public final class SquaremapIntegration {
             var parts = cached.outlines.get(i);
             if (parts.isEmpty()) continue;
             boolean fm = tx.kind.equals("FM");
-            Color color = fm ? FM_COLORS[i] : tx.kind.equals("DAB") ? new Color(96, 72, 225) : new Color(23, 167, 162);
+            Color color = new Color(com.radiomod.network.TabletMapPayloads.coverageColor(coverageBand(tx.kind, i)));
             String tooltip = tx.kind + " " + formatFrequency(tx.frequencyKhz) + " MHz"
                     + (fm ? " · ≥" + FM_THRESHOLDS[i] + " dBµV" : "");
             coverage.addMarker(Key.of("radio_area_" + i), Marker.multiPolygon(parts)
@@ -772,9 +800,13 @@ public final class SquaremapIntegration {
                       boolean directional, int azimuth, List<Programme> programmes, BlockEntity entity) { }
     private record Site(String id, BlockPos center, int power, String name, List<Programme> programmes) { }
     private record CachedCoverage(String kind, List<List<Rectangle>> bands,
-                                  List<List<MultiPolygon.MultiPolygonPart>> outlines) {
+                                  List<java.awt.geom.Area> areas, List<List<MultiPolygon.MultiPolygonPart>> outlines) {
         CachedCoverage(String kind, List<List<Rectangle>> bands) {
-            this(kind, bands, CoverageOutline.mergeBands(bands));
+            this(kind, bands, CoverageOutline.areas(bands));
+        }
+
+        private CachedCoverage(String kind, List<List<Rectangle>> bands, List<java.awt.geom.Area> areas) {
+            this(kind, bands, areas, areas.stream().map(CoverageOutline::parts).toList());
         }
     }
     private record CoverageTarget(ResourceKey<Level> dimension, BlockPos pos) { }

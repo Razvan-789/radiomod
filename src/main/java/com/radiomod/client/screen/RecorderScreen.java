@@ -58,8 +58,8 @@ public class RecorderScreen extends AbstractContainerScreen<RecorderMenu> {
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         graphics.drawString(font, "RECORDER", 14, 12, TransmitterUi.TEXT, false);
-        graphics.drawString(font, "Upload, rename or delete your audio files.", 14, 35, TransmitterUi.MUTED, false);
-        graphics.drawString(font, "Load them from an FM or DAB station.", 14, 48, TransmitterUi.MUTED, false);
+        graphics.drawString(font, "Manage songs, playlists and YouTube audio.", 14, 35, TransmitterUi.MUTED, false);
+        graphics.drawString(font, "Select audio from a station’s library.", 14, 48, TransmitterUi.MUTED, false);
         if (limitBytes > 0) graphics.drawString(font, String.format(Locale.ROOT,
                 "Free %.1f / %.0f MiB",
                 Math.max(0, limitBytes - usedBytes) / 1048576.0, limitBytes / 1048576.0),

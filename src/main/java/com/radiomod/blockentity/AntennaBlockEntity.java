@@ -48,14 +48,12 @@ public class AntennaBlockEntity extends BlockEntity {
     @Override
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
-        if (linkedTransmitterPos != null) {
-            tag.putLong(KEY_LINKED_TRANSMITTER_POS, linkedTransmitterPos.asLong());
-        }
+        AntennaLink.save(tag, KEY_LINKED_TRANSMITTER_POS, this, linkedTransmitterPos);
     }
 
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
-        linkedTransmitterPos = tag.contains(KEY_LINKED_TRANSMITTER_POS) ? BlockPos.of(tag.getLong(KEY_LINKED_TRANSMITTER_POS)) : null;
+        linkedTransmitterPos = AntennaLink.load(tag, KEY_LINKED_TRANSMITTER_POS, getBlockPos());
     }
 }

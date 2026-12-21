@@ -36,6 +36,8 @@
   "item.radio.black_digital_radio": "Deepelec DP-666 (Black)",
   "item.radio.sony_xdr_s41d": "Sony XDR-S41D (White)",
   "item.radio.black_sony_xdr_s41d": "Sony XDR-S41D (Black)",
+  "item.radio.dashboard_radio": "Dashboard Radio",
+  "tooltip.radio.dashboard_radio": "Tunes FM and DAB with station favorites and a dashboard display.",
   "item.radio.dx3_radio": "DX3 Radio",
   "item.radio.technisat_radio": "TechniSat DIGITRADIO 21",
   "item.radio.signal_meter": "Signal Meter",
@@ -239,5 +241,11 @@
   "tooltip.radio.digitradio_210": "Handheld radio for FM, DAB and DAB+ with automatic tuning.",
   "block.radio.laptop": "Radio Laptop",
   "container.radio.laptop": "Radio Laptop",
-  "tooltip.radio.laptop": "Place and link an antenna to use SDR Spectrum, Magic DAB, and FM-DX."
+  "tooltip.radio.laptop": "Place and link an antenna to use SDR Spectrum, Magic DAB, and FM-DX.",
+  "block.radio.satellite_transmitter": "Satellite Transmitter",
+  "block.radio.satellite_antenna": "Satellite Antenna",
+  "block.radio.satellite_dish": "Satellite Dish",
+  "tooltip.radio.satellite_transmitter": "Stores settings for the disabled satellite text broadcast.",
+  "tooltip.radio.satellite_antenna": "Links to a satellite transmitter for orbital text broadcasts.",
+  "tooltip.radio.satellite_dish": "Links to a laptop for stronger satellite reception."
 }

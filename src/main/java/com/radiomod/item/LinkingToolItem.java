@@ -84,6 +84,35 @@ public class LinkingToolItem extends Item {
             return InteractionResult.CONSUME;
         }
 
+        BlockPos satLink = SELECTED_ANTENNA_POSITIONS.get(player.getUUID());
+        BlockEntity selectedAntenna = satLink != null && (context.getLevel().hasChunkAt(satLink)
+                || com.radiomod.signal.MovingRadioPositions.isOnContraption(context.getLevel(), satLink))
+                ? context.getLevel().getBlockEntity(satLink) : null;
+        if (blockEntity instanceof com.radiomod.blockentity.SatelliteTransmitterBlockEntity satellite) {
+            if (!(selectedAntenna instanceof AntennaBlockEntity antenna)
+                    || !antenna.getBlockState().is(com.radiomod.Radio.SATELLITE_ANTENNA_BLOCK.get())) {
+                player.displayClientMessage(Component.literal("Select a Satellite Antenna first."), true);
+                return InteractionResult.CONSUME;
+            }
+            if (satellite.antenna() != null && context.getLevel().hasChunkAt(satellite.antenna())
+                    && context.getLevel().getBlockEntity(satellite.antenna()) instanceof AntennaBlockEntity old
+                    && satellite.getBlockPos().equals(old.getLinkedTransmitterPos())) old.setLinkedTransmitterPos(null);
+            if (antenna.getLinkedTransmitterPos() != null)
+                clearAntennaFromAnyTransmitter(context, antenna.getLinkedTransmitterPos());
+            satellite.setAntenna(satLink);
+            antenna.setLinkedTransmitterPos(satellite.getBlockPos());
+            SELECTED_ANTENNA_POSITIONS.remove(player.getUUID());
+            player.displayClientMessage(Component.literal("Satellite antenna linked."), true);
+            return InteractionResult.CONSUME;
+        }
+        if (selectedAntenna instanceof AntennaBlockEntity antenna
+                && (antenna.getBlockState().is(com.radiomod.Radio.SATELLITE_ANTENNA_BLOCK.get())
+                || antenna.getBlockState().is(com.radiomod.Radio.SATELLITE_DISH_BLOCK.get())
+                && !(blockEntity instanceof WebserverBlockEntity webserver && webserver.laptop()))) {
+            player.displayClientMessage(Component.literal("Link the Satellite Antenna to a satellite transmitter or the dish to a laptop."), true);
+            return InteractionResult.CONSUME;
+        }
+
         if (blockEntity instanceof Dx3ReceiverBlockEntity receiver) {
             BlockPos antennaPos = SELECTED_ANTENNA_POSITIONS.get(player.getUUID());
             if (antennaPos == null) {
@@ -354,7 +383,9 @@ public class LinkingToolItem extends Item {
 
     private static void clearAntennaFromAnyTransmitter(UseOnContext context, BlockPos transmitterPos) {
         BlockEntity be = context.getLevel().getBlockEntity(transmitterPos);
-        if (be instanceof TransmitterBlockEntity fmTransmitter) {
+        if (be instanceof com.radiomod.blockentity.SatelliteTransmitterBlockEntity satellite) {
+            satellite.setAntenna(null);
+        } else if (be instanceof TransmitterBlockEntity fmTransmitter) {
             fmTransmitter.setAntennaPos(null);
         } else if (be instanceof DabTransmitterBlockEntity dabTransmitter) {
             dabTransmitter.setAntennaPos(null);

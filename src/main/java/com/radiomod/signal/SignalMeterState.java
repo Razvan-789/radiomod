@@ -112,7 +112,7 @@ public final class SignalMeterState {
             }
         }
         List<SyncSignalMeterPayload.TiiReading> tii = new ArrayList<>();
-        if (active && fs > 0) {
+        if (best != null) {
             for (DabSfnReception.TiiSignal reading : best.tiiSignals()) {
                 tii.add(new SyncSignalMeterPayload.TiiReading(reading.code(), tenths(reading.relativeDb())));
             }
