@@ -1,5 +1,7 @@
 # Radio+
-**⚠️IMPORTANT: You need to have ffmpeg installed to PATH for this mod to work. And port 28080 open if you're running it on a server.**
+> **Audio dependencies:** Install FFmpeg manually on the machine hosting the world. YouTube, Spotify playlist, and CSV imports also need manually installed yt-dlp and QuickJS. Radio+ reports missing tools in the host log and when an import fails. To check again, run `/radiomod dependencies recheck` as an operator or from the server console, or choose **Recheck dependencies** in the singleplayer Radio+ config. See [dependency setup](DOCUMENTATION.md#installation).
+
+**Dedicated servers:** Open TCP port 28080 for the audio proxy if clients need to reach it.
 
 ### Roadmap
 ✅ - Complete

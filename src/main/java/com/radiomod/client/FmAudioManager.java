@@ -55,25 +55,14 @@ public final class FmAudioManager {
     private static final double NOISE_GAIN_RELEASE_SMOOTHING = 0.22;
     private static final long SIGNAL_LOSS_GRACE_MS = 250L;
     private static final long DAB_DECODER_LOCK_MS = 1_500L;
-    private static final int STREAM_PREBUFFER_CHUNKS_START = 8;
     private static final int STREAM_PREBUFFER_CHUNKS_RESUME = 3;
-    private static final double STREAM_SAMPLE_SMOOTHING = 0.15;
-
-    private static final double STRONG_SNR_DB = 24.0;
-    private static final double HIGH_QUALITY_SNR_DB = 16.0;
-    private static final double DISTURBANCE_START_SNR_DB = 8.0;
-    private static final double DISTURBANCE_FULL_SNR_DB = 4.0;
-    private static final double FULL_STATIC_SNR_DB = -2.0;
-    private static final double MIN_AUDIBLE_SIGNAL_DBUV = -12.0;
-    private static final double STATIC_BEGIN_SIGNAL_DBUV = 20.0;
-    private static final double STATIC_DISTURB_SIGNAL_DBUV = 5.0;
-
     private final ArrayBlockingQueue<byte[]> streamPcmQueue = new ArrayBlockingQueue<>(PCM_QUEUE_SIZE);
     private volatile double streamGain;
     private volatile double noiseGain;
     private volatile double multipathDistortion;
     private volatile double outputVolume;
     private volatile boolean analogueAudio;
+    private volatile boolean mono;
     private boolean initialized;
     private boolean failed;
     private String activeStreamUrl = "";
@@ -179,7 +168,7 @@ public final class FmAudioManager {
         }
         analogueAudio = !perfectUntilFail;
         if (sample == null || sample.streamUrl == null || sample.streamUrl.isBlank()) {
-            multipathDistortion = 0;
+            multipathDistortion = perfectUntilFail ? 0 : 1;
             if (perfectUntilFail) {
                 pendingDabStation = "";
                 stopStreamDecoder();
@@ -223,8 +212,6 @@ public final class FmAudioManager {
         }
 
         double effectiveSnrDb = sample.snrDb;
-        multipathDistortion = perfectUntilFail ? 0
-                : Math.clamp(com.radiomod.signal.ReceptionEnvironment.sample(level, player.position()).multipath() / 5.0, 0, 1);
         if (perfectUntilFail) {
             setMix(1.0, 0.0);
             return;
@@ -232,6 +219,7 @@ public final class FmAudioManager {
         var profile = com.radiomod.signal.FmAudioProfile.sample(true, sample.signalDbuv, effectiveSnrDb, 200,
                 com.radiomod.signal.ReceptionEnvironment.sample(level, player.position()).multipath());
         multipathDistortion = profile.distortion();
+        mono = profile.mono();
         setMix(profile.audio(), profile.noise());
     }
 
@@ -274,13 +262,11 @@ public final class FmAudioManager {
 
     private void runMixer() {
         try (SourceDataLine line = AudioSystem.getSourceDataLine(PCM_FORMAT)) {
-            line.open(PCM_FORMAT);
+            line.open(PCM_FORMAT, 8192);
             line.start();
             byte[] out = new byte[960 * 4];
             byte[] chunk = null;
             int chunkOffset = 0;
-            int noiseState = 0x2468ACE1;
-            short lastStreamSample = 0;
             int restartWarmupFrames = 0;
             boolean waitingForPrebuffer = false;
             var processor = new com.radiomod.signal.FmAudioProfile.Processor();
@@ -292,7 +278,8 @@ public final class FmAudioManager {
                     streamRestarted = false;
                     chunk = null;
                     chunkOffset = 0;
-                    lastStreamSample = 0;
+                    line.flush();
+                    processor = new com.radiomod.signal.FmAudioProfile.Processor();
                     restartWarmupFrames = 2400;
                     waitingForPrebuffer = true;
                 }
@@ -301,54 +288,35 @@ public final class FmAudioManager {
                     continue;
                 }
 
-                for (int i = 0; i < out.length; i += 2) {
-                    short streamSample = 0;
-                    if (stream > 0.0) {
+                boolean analogue = analogueAudio;
+                boolean useMono = mono;
+                double distortion = multipathDistortion;
+                double volume = outputVolume;
+                for (int i = 0; i < out.length; i += 4) {
+                    int left = 0, right = 0;
+                    // Continue consuming tuned audio at full static so a returning signal is current.
+                    if (stream > 0.0 || analogue) {
                         if (restartWarmupFrames > 0) {
                             restartWarmupFrames--;
                         } else if (waitingForPrebuffer) {
-                            if (streamPcmQueue.size() >= STREAM_PREBUFFER_CHUNKS_START) {
+                            if (streamPcmQueue.size() >= STREAM_PREBUFFER_CHUNKS_RESUME) {
                                 waitingForPrebuffer = false;
                             }
                         } else {
-                            if (chunk == null || chunkOffset + 1 >= chunk.length) {
-                                try {
-                                    chunk = streamPcmQueue.poll(2, TimeUnit.MILLISECONDS);
-                                } catch (InterruptedException ex) {
-                                    Thread.currentThread().interrupt();
-                                    break;
-                                }
+                            if (chunk == null || chunkOffset + 3 >= chunk.length) {
+                                chunk = streamPcmQueue.poll();
                                 chunkOffset = 0;
                             }
-                            if (chunk != null && chunkOffset + 1 < chunk.length) {
-                                int lo = chunk[chunkOffset] & 0xFF;
-                                int hi = chunk[chunkOffset + 1];
-                                streamSample = (short) ((hi << 8) | lo);
-                                lastStreamSample = streamSample;
-                                chunkOffset += 2;
+                            if (chunk != null) {
+                                left = com.radiomod.signal.FmAudioProfile.Processor.read(chunk, chunkOffset);
+                                right = com.radiomod.signal.FmAudioProfile.Processor.read(chunk, chunkOffset + 2);
+                                chunkOffset += 4;
                             } else {
                                 waitingForPrebuffer = true;
-                                if (streamPcmQueue.size() >= STREAM_PREBUFFER_CHUNKS_RESUME) {
-                                    waitingForPrebuffer = false;
-                                }
-                                streamSample = lastStreamSample;
                             }
                         }
                     }
-
-                    // Preserve the same PCM frequency response as the spectrum receiver.
-
-                    noiseState = (noiseState * 1103515245) + 12345;
-                    int centered = ((noiseState >>> 16) & 0xFFFF) - 32768;
-                    short noiseSample = (short) Math.round(centered * 0.026);
-
-                    double effectiveNoise = noise * Math.sqrt(Math.max(0.0, noise));
-                    double distortion = multipathDistortion;
-                    double warped = processor.process(streamSample, (i / 2) % 2, analogueAudio, distortion);
-                    int mixed = (int) Math.round(((warped * stream) + (noiseSample * effectiveNoise)) * outputVolume);
-                    mixed = Mth.clamp(mixed, Short.MIN_VALUE, Short.MAX_VALUE);
-                    out[i] = (byte) (mixed & 0xFF);
-                    out[i + 1] = (byte) ((mixed >> 8) & 0xFF);
+                    processor.mix(left, right, out, i, analogue, useMono, stream, noise, distortion, volume, volume);
                 }
                 line.write(out, 0, out.length);
             }

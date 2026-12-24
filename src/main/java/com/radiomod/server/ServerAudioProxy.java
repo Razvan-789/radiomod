@@ -37,6 +37,7 @@ public final class ServerAudioProxy {
     private static final int BASE_PORT = 28080;
     private static final int MAX_PORT_SCAN = 30;
     private static final String PATH_PREFIX = "/fm/";
+    private static final String FM_MONO_PREFIX = PATH_PREFIX + "mono/";
     private static final String DAB_PREFIX = "/dab/";
     private static final int PROXY_OUTPUT_SAMPLE_RATE_HZ = 44_100;
     static final long MAX_UPLOADED_DURATION_SECONDS = 2 * 60 * 60;
@@ -169,7 +170,9 @@ public final class ServerAudioProxy {
         if (!token.startsWith(prefix)) return "";
         String path = token.substring(prefix.length());
         String encoded;
-        if (path.startsWith("fm/")) {
+        if (path.startsWith("fm/mono/")) {
+            encoded = path.substring("fm/mono/".length());
+        } else if (path.startsWith("fm/")) {
             encoded = path.substring(3);
         } else if (path.startsWith("dab/mp3/")) {
             int slash = path.indexOf('/', 8);
@@ -388,6 +391,12 @@ public final class ServerAudioProxy {
             "-format_whitelist", "mp3,wav,ogg,flac,aac,mov,matroska,webm");
 
     static String ffmpeg() { return ffmpegExecutable; }
+
+    static synchronized boolean recheckFfmpeg() {
+        String detected = resolveFfmpegExecutable();
+        if (uploadedAudioDirectory != null) ffmpegExecutable = detected;
+        return !detected.isBlank();
+    }
 
     private record AudioProbe(double duration, String title, String artist) { }
 
@@ -610,7 +619,8 @@ public final class ServerAudioProxy {
                 return;
             }
             boolean dabMp3 = path.startsWith("/dab/mp3/");
-            String prefix = dabMp3 ? "/dab/mp3/" : PATH_PREFIX;
+            boolean mono = path.startsWith(FM_MONO_PREFIX);
+            String prefix = dabMp3 ? "/dab/mp3/" : mono ? FM_MONO_PREFIX : PATH_PREFIX;
             if (!path.startsWith(prefix) || path.length() <= prefix.length() || ffmpegExecutable.isBlank()) {
                 send(exchange, 404, "Not found");
                 return;
@@ -671,7 +681,7 @@ public final class ServerAudioProxy {
 
             Process process;
             try {
-                process = startStream(sourceUrl, localFile, bitrateKbps, seekSeconds, shuffled);
+                process = startStream(sourceUrl, localFile, bitrateKbps, seekSeconds, shuffled, dabMp3, mono);
             } catch (IOException ex) {
                 Radio.LOGGER.warn("Audio proxy failed to spawn ffmpeg for {}: {}", sourceUrl, ex.getMessage());
                 send(exchange, 503, "ffmpeg unavailable");
@@ -695,7 +705,7 @@ public final class ServerAudioProxy {
                         }
                         if (shuffled == null || process.waitFor() != 0 || !Files.isRegularFile(localFile)) break;
                         shuffled = AudioLibraryMedia.shuffledPlayback(localFile, shuffled.nextElapsed());
-                        process = startStream(sourceUrl, localFile, bitrateKbps, 0, shuffled);
+                        process = startStream(sourceUrl, localFile, bitrateKbps, 0, shuffled, dabMp3, mono);
                     }
                 }
             } catch (IOException ignored) {
@@ -708,7 +718,7 @@ public final class ServerAudioProxy {
         }
 
         private static Process startStream(String sourceUrl, Path localFile, int bitrateKbps, double seekSeconds,
-                                           AudioLibraryMedia.Playback shuffled) throws IOException {
+                                           AudioLibraryMedia.Playback shuffled, boolean digital, boolean mono) throws IOException {
             List<String> command = new ArrayList<>(List.of(ffmpegExecutable, "-hide_banner", "-loglevel", "error"));
             if (localFile != null) {
                 command.addAll(LOCAL_AUDIO_INPUT);
@@ -720,13 +730,16 @@ public final class ServerAudioProxy {
             if (shuffled != null) {
                 command.addAll(List.of("-id3v2_version", "0", "-write_xing", "0"));
             }
-            if (localFile != null) {
-                String filter = "asetpts=N/SR/TB";
+            if (localFile != null || !digital) {
+                String filter = localFile == null ? "" : "asetpts=N/SR/TB";
                 if (shuffled != null) filter += ",atrim=duration=" + String.format(Locale.ROOT, "%.6f", shuffled.remainingSeconds());
-                command.addAll(List.of("-af", filter + ",arealtime"));
+                if (localFile != null) filter += ",arealtime";
+                if (!digital) filter += (filter.isEmpty() ? "" : ",") + "aresample=44100,lowpass=f=15000:p=2";
+                command.addAll(List.of("-af", filter));
             }
-            command.addAll(List.of("-c:a", "libmp3lame", "-f", "mp3", "-b:a", bitrateKbps + "k",
-                    "-ac", "2", "-ar", Integer.toString(PROXY_OUTPUT_SAMPLE_RATE_HZ), "pipe:1"));
+            command.addAll(List.of("-c:a", "libmp3lame", "-f", "mp3", "-b:a", bitrateKbps + "k"));
+            if (!digital) command.addAll(List.of("-cutoff", "15000"));
+            command.addAll(List.of("-ac", mono ? "1" : "2", "-ar", Integer.toString(PROXY_OUTPUT_SAMPLE_RATE_HZ), "pipe:1"));
             return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         }
 

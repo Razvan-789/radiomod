@@ -37,12 +37,12 @@ public final class PlacedReceiverAudioManager {
 
     public void update(SyncDx3ReceiverAudioPayload payload) {
         sources.put(payload.pos(), new Source(payload.url(), payload.fallbackUrl(), payload.dab(),
-                payload.fmNoise(), payload.audioGain(), payload.distortion(), payload.volume(), payload.worldPos(), System.currentTimeMillis()));
+                payload.fmNoise(), payload.audioGain(), payload.distortion(), payload.fm(), payload.mono(), payload.volume(), payload.worldPos(), System.currentTimeMillis()));
     }
 
     public void updatePosition(SyncReceiverPositionPayload payload) {
         sources.computeIfPresent(payload.pos(), (pos, source) -> new Source(source.url(),
-                source.fallbackUrl(), source.dab(), source.fmNoise(), source.audioGain(), source.distortion(), source.volume(), payload.worldPos(), source.updatedAt()));
+                source.fallbackUrl(), source.dab(), source.fmNoise(), source.audioGain(), source.distortion(), source.fm(), source.mono(), source.volume(), payload.worldPos(), source.updatedAt()));
     }
 
     public void tick(Minecraft minecraft) {
@@ -100,22 +100,26 @@ public final class PlacedReceiverAudioManager {
             String url = FmAudioManager.resolvePlayableUrl(minecraft, source.url());
             String fallback = FmAudioManager.resolvePlayableUrl(minecraft, source.fallbackUrl());
             Stream stream = streams.get(pos);
+            boolean start = false;
             if (stream == null || !stream.url.equals(url)) {
                 if (stream != null) stream.stopPlaying();
                 stream = new Stream(pos, url, fallback);
                 streams.put(pos, stream);
-                stream.start();
+                start = true;
             }
             stream.leftGain = volume * (pan > 0 ? 1.0 - pan * 0.7 : 1.0);
             stream.rightGain = volume * (pan < 0 ? 1.0 + pan * 0.7 : 1.0);
             stream.noiseGain = source.fmNoise();
             stream.audioGain = source.audioGain();
             stream.distortion = source.distortion();
+            stream.analogue = source.fm();
+            stream.mono = source.mono();
+            if (start) stream.start();
         }
         sources.entrySet().removeIf(entry -> now - entry.getValue().updatedAt() > STALE_MS);
     }
 
-    private record Source(String url, String fallbackUrl, boolean dab, float fmNoise, float audioGain, float distortion, int volume,
+    private record Source(String url, String fallbackUrl, boolean dab, float fmNoise, float audioGain, float distortion, boolean fm, boolean mono, int volume,
                           Vec3 worldPos, long updatedAt) { }
     private record DecodeGate(String url, long readyAtMs) { }
 
@@ -127,6 +131,7 @@ public final class PlacedReceiverAudioManager {
         private volatile double leftGain;
         private volatile double rightGain;
         private volatile float noiseGain, audioGain, distortion;
+        private volatile boolean analogue, mono;
         private final Object resourcesLock = new Object();
         private final com.radiomod.signal.FmAudioProfile.Processor processor = new com.radiomod.signal.FmAudioProfile.Processor();
         private AudioInputStream input;
@@ -142,7 +147,6 @@ public final class PlacedReceiverAudioManager {
 
         @Override public void run() {
             String current = url;
-            int noiseState = pos.hashCode() ^ 0x2468ACE1;
             while (playing && !isInterrupted()) {
                 AudioInputStream decoded = null;
                 SourceDataLine output = null;
@@ -158,7 +162,7 @@ public final class PlacedReceiverAudioManager {
                         }
                     }
                     if (!adopted) break;
-                    output.open(FORMAT, 16_384);
+                    output.open(FORMAT, 8192);
                     output.start();
                     byte[] in = new byte[8192];
                     byte[] out = new byte[8192];
@@ -168,18 +172,12 @@ public final class PlacedReceiverAudioManager {
                         count -= count % 4;
                         if (decoded == null) java.util.Arrays.fill(in, (byte) 0);
                         double left = leftGain, right = rightGain;
-                        double hiss = noiseGain * Math.sqrt(Math.max(0, noiseGain));
-                        double music = audioGain;
-                        for (int offset = 0; offset < count; offset += 2) {
-                            short sample = (short) ((in[offset + 1] << 8) | (in[offset] & 0xFF));
-                            noiseState = noiseState * 1103515245 + 12345;
-                            short noise = (short) ((((noiseState >>> 16) & 0xFFFF) - 32768) * 0.026);
-                            double channelGain = offset % 4 == 0 ? left : right;
-                            int adjusted = (int) Math.round((processor.process(sample, (offset / 2) % 2, noiseGain > 0, distortion) * music
-                                    + noise * hiss) * channelGain);
-                            adjusted = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, adjusted));
-                            out[offset] = (byte) adjusted;
-                            out[offset + 1] = (byte) (adjusted >> 8);
+                        double noise = noiseGain, audio = audioGain, drive = distortion;
+                        boolean fm = analogue, useMono = mono;
+                        for (int offset = 0; offset < count; offset += 4) {
+                            processor.mix(com.radiomod.signal.FmAudioProfile.Processor.read(in, offset),
+                                    com.radiomod.signal.FmAudioProfile.Processor.read(in, offset + 2),
+                                    out, offset, fm, useMono, audio, noise, drive, left, right);
                         }
                         output.write(out, 0, count);
                     }

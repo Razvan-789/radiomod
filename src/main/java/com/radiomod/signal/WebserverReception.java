@@ -90,7 +90,7 @@ public final class WebserverReception {
         }
         if (best != null) bestSignal += drift;
         double snr = FmSidebandInterference.analogueSnr(level, receive, underwater, best, tuned, 180, bestSignal, noiseFloor);
-        if (best == null || bestSignal < 5) {
+        if (best == null || bestSignal < -12) {
             clear(webserver);
             return new Sample(false, noiseFloor, 0, 100, "", "", "", "", false,
                     "", 0, 0, 0, 0, 0, 0, null, "", "", List.of());

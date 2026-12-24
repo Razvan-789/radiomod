@@ -20,6 +20,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.network.chat.Component;
@@ -261,13 +262,34 @@ public final class AudioLibraryManager {
         return mediaWorker;
     }
 
-    public static void prepareYouTubeTools() {
-        worker().execute(() -> {
+    private static CompletableFuture<String> dependencyCheck;
+
+    public static synchronized CompletableFuture<String> recheckDependencies() {
+        if (dependencyCheck != null && !dependencyCheck.isDone()) return dependencyCheck;
+        dependencyCheck = CompletableFuture.supplyAsync(() -> {
+            var problems = new java.util.ArrayList<String>();
+            if (!ServerAudioProxy.recheckFfmpeg()) {
+                problems.add("Missing FFmpeg. Install it manually on the host for audio playback and processing");
+            }
             try {
                 YouTubeAudioImport.command();
-            } catch (IOException failure) {
-                if (!Thread.currentThread().isInterrupted())
-                    Radio.LOGGER.warn("Could not prepare YouTube tools. Recorder imports will retry.", failure);
+            } catch (IOException | RuntimeException failure) {
+                problems.add(java.util.Objects.toString(failure.getMessage(), "Could not check yt-dlp and QuickJS"));
+            }
+            if (problems.isEmpty()) return "FFmpeg, yt-dlp and QuickJS are available.";
+            String message = String.join(". ", problems) + ".";
+            Radio.LOGGER.warn("Radio+ dependencies: {}", message);
+            return message;
+        });
+        return dependencyCheck;
+    }
+
+    public static void logMissingImportTools() {
+        CompletableFuture.runAsync(() -> {
+            try {
+                YouTubeAudioImport.command();
+            } catch (IOException | RuntimeException failure) {
+                Radio.LOGGER.warn("Radio+ optional import tools: {}", failure.getMessage());
             }
         });
     }

@@ -49,15 +49,20 @@ public final class WebTabletAudio {
         stream.volume = volume;
         stream.analogue = !drm;
         stream.distortion = clamp(distortion);
+        stream.mono = false;
         if (drm) {
             stream.audioGain = 1;
             stream.noiseGain = 0;
         } else if (!signal || url.isBlank()) {
             stream.audioGain = 0;
-            stream.noiseGain = 0.68;
+            stream.noiseGain = com.radiomod.signal.FmAudioProfile.FULL_STATIC;
+            stream.distortion = 1;
+            stream.mono = true;
         } else {
             var profile = com.radiomod.signal.FmAudioProfile.sample(signal, signalDbuv, snrDb, 200, 0);
             stream.audioGain = profile.audio() * clamp(audioScale);
+            stream.mono = profile.mono();
+            stream.distortion = Math.max(stream.distortion, profile.distortion());
             stream.noiseGain = Math.max(minimumNoise, profile.noise());
         }
         if (start) stream.start();
@@ -66,6 +71,7 @@ public final class WebTabletAudio {
     public synchronized void playProfile(Minecraft minecraft, boolean signal, String token, String fallback,
                                          com.radiomod.signal.FmAudioProfile.Mix profile) {
         play(minecraft, false, signal, 98, 53, token, fallback, profile.noise(), 1, profile.distortion());
+        stream.mono = profile.mono();
         stream.audioGain = profile.audio();
         stream.noiseGain = profile.noise();
     }
@@ -86,18 +92,16 @@ public final class WebTabletAudio {
         if (stream != null) { stream.close(); stream = null; }
     }
     private static double clamp(double value) { return Math.max(0, Math.min(1, value)); }
-    private static double lerp(double t, double from, double to) { return from + clamp(t) * (to - from); }
 
     private static final class Stream extends Thread {
         private final String url, fallback;
         private volatile boolean playing = true;
         private volatile double volume, audioGain, noiseGain, distortion, toneHz;
         private double phase;
-        private volatile boolean analogue;
+        private volatile boolean analogue, mono;
         private final com.radiomod.signal.FmAudioProfile.Processor processor = new com.radiomod.signal.FmAudioProfile.Processor();
         private volatile AudioInputStream input;
         private volatile SourceDataLine line;
-        private int noiseState = 0x2468ACE1;
         private double smoothAudioGain, smoothNoiseGain;
 
         private Stream(String url, String fallback) {
@@ -107,7 +111,7 @@ public final class WebTabletAudio {
         @Override public void run() {
             try (SourceDataLine output = AudioSystem.getSourceDataLine(FORMAT)) {
                 line = output;
-                output.open(FORMAT, 16_384);
+                output.open(FORMAT, 8192);
                 output.start();
                 byte[] source = new byte[8192], mixed = new byte[8192];
                 if (url.equals("antenna-tone")) {
@@ -135,7 +139,7 @@ public final class WebTabletAudio {
                         input = decoded;
                         int count;
                         while (playing && (count = decoded.read(source)) >= 0) {
-                            count -= count % 2;
+                            count -= count % 4;
                             if (count == 0) continue;
                             mix(source, mixed, count);
                             output.write(mixed, 0, count);
@@ -154,20 +158,17 @@ public final class WebTabletAudio {
             finally { line = null; }
         }
         private void mix(byte[] source, byte[] out, int count) {
-            double noiseTarget = source == null && noiseGain > 0 ? Math.max(noiseGain, .68) : noiseGain;
-            for (int i = 0; i < count; i += 2) {
-                smoothAudioGain += (audioGain - smoothAudioGain) * .0005;
-                smoothNoiseGain += (noiseTarget - smoothNoiseGain) * .0005;
-                double audio = smoothAudioGain * volume;
-                double staticLevel = smoothNoiseGain * Math.sqrt(Math.max(0, smoothNoiseGain)) * volume;
-                short sample = source == null ? 0 : (short) ((source[i + 1] << 8) | (source[i] & 255));
-                double distorted = processor.process(sample, (i / 2) % 2, analogue, distortion);
-                noiseState = noiseState * 1103515245 + 12345;
-                int centered = ((noiseState >>> 16) & 0xFFFF) - 32768;
-                int value = (int) Math.round(distorted * audio + centered * .026 * staticLevel);
-                value = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
-                out[i] = (byte) value;
-                out[i + 1] = (byte) (value >> 8);
+            boolean fm = analogue;
+            boolean useMono = mono;
+            double noiseTarget = source == null && fm ? com.radiomod.signal.FmAudioProfile.FULL_STATIC : noiseGain;
+            double drive = source == null && fm ? 1 : distortion;
+            double gain = volume;
+            for (int i = 0; i < count; i += 4) {
+                smoothAudioGain += (audioGain - smoothAudioGain) * .001;
+                smoothNoiseGain += (noiseTarget - smoothNoiseGain) * .001;
+                int left = source == null ? 0 : com.radiomod.signal.FmAudioProfile.Processor.read(source, i);
+                int right = source == null ? 0 : com.radiomod.signal.FmAudioProfile.Processor.read(source, i + 2);
+                processor.mix(left, right, out, i, fm, useMono, smoothAudioGain, smoothNoiseGain, drive, gain, gain);
             }
         }
         private void close() {

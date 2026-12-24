@@ -7,6 +7,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
@@ -96,13 +97,19 @@ final class DashboardControls {
             return anchor != null;
         }
 
-        void render(GuiGraphics g, Font font, int mouseX, int mouseY) {
+        boolean covers(int mouseX, int mouseY) {
+            return open() && indexAt(mouseX, mouseY) >= 0;
+        }
+
+        void render(GuiGraphics g, Font font, Screen screen, int mouseX, int mouseY) {
             if (!open()) return;
+            int hovered = indexAt(mouseX, mouseY);
             g.pose().pushPose();
             g.pose().translate(0, 0, 400);
             for (int row = 0; row < rows; row++) {
                 int y = top + row * ROW, index = first + row;
-                g.fill(left, y, left + width, y + ROW, index == selected ? SELECTED : PANEL);
+                int background = index == hovered ? 0xFF25364E : index == selected ? SELECTED : PANEL;
+                g.fill(left, y, left + width, y + ROW, background);
                 g.drawString(font, font.plainSubstrByWidth(choices.get(index).label(), width - 20),
                         left + 7, y + 5, TEXT, false);
             }
@@ -113,10 +120,9 @@ final class DashboardControls {
                 g.fill(left + width - 4, top + offset, left + width - 2, top + offset + thumb, BLUE);
             }
             g.renderOutline(left, top, width, rows * ROW, EDGE);
-            int hovered = indexAt(mouseX, mouseY);
-            if (hovered >= 0) g.renderTooltip(font, font.split(Component.literal(choices.get(hovered).help()),
-                    Math.min(220, g.guiWidth() - 24)), mouseX, mouseY);
             g.pose().popPose();
+            if (hovered >= 0) screen.setTooltipForNextRenderPass(font.split(
+                    Component.literal(choices.get(hovered).help()), Math.min(220, g.guiWidth() - 24)));
         }
 
         boolean click(double x, double y, int button) {

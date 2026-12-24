@@ -26,9 +26,10 @@ abstract class DashboardConfigScreen<T extends AbstractContainerMenu> extends Ab
 
     @Override public void render(GuiGraphics g, int x, int y, float partialTick) {
         renderBackground(g, x, y, partialTick);
-        super.render(g, x, y, partialTick);
-        renderTooltip(g, x, y);
-        dropdown.render(g, font, x, y);
+        boolean overDropdown = dropdown.covers(x, y);
+        super.render(g, overDropdown ? Integer.MIN_VALUE : x, y, partialTick);
+        if (!overDropdown) renderTooltip(g, x, y);
+        dropdown.render(g, font, this, x, y);
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {

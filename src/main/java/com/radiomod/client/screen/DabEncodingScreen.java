@@ -202,7 +202,7 @@ public final class DabEncodingScreen extends Screen {
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        super.render(graphics, mouseX, mouseY, partialTick);
+        super.render(graphics, dropdown.covers(mouseX, mouseY) ? Integer.MIN_VALUE : mouseX, mouseY, partialTick);
         graphics.drawCenteredString(font, title, width / 2, panelY + 7, 0xFFFFFF);
         if (!station)
             graphics.drawString(font, "Ensemble ID (EiD)", panelX + 12, panelY + 86, 0xFFBCCDE0, false);
@@ -210,7 +210,7 @@ public final class DabEncodingScreen extends Screen {
             graphics.drawCenteredString(font, "Invalid settings or MUX capacity exceeded",
                     width / 2, actionY - 11, 0xFFFF9999);
         }
-        dropdown.render(graphics, font, mouseX, mouseY);
+        dropdown.render(graphics, font, this, mouseX, mouseY);
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {

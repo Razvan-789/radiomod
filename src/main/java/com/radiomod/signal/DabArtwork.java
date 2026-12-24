@@ -3,6 +3,7 @@ package com.radiomod.signal;
 import com.radiomod.blockentity.DabServerBlockEntity.DabEnsembleDefinition;
 import com.radiomod.blockentity.DabServerBlockEntity.DabStationDefinition;
 import com.radiomod.item.RadioItem;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -35,6 +36,7 @@ public final class DabArtwork {
         String identity = "";
         long start;
         boolean complete;
+        DabArtworkAssets.Asset completedAsset;
         int progress = -1;
         long lastSeen = Long.MIN_VALUE;
     }
@@ -236,17 +238,25 @@ public final class DabArtwork {
             default -> 400;
         };
         String assetKey = service.motUrl() + "\n" + dls + "\n" + service.label()
-                + "\n" + logoUrl + "\n" + service.hdMot() + "\n" + coverArt + "\n" + libraryArt;
+                + "\n" + logoUrl + "\n" + service.hdMot() + "\n" + coverArt + "\n" + playlist + "\n" + libraryArt;
         String identity = loop + "\n" + assetKey;
-        if (!identity.equals(decode.identity)) {
+        boolean changed = !identity.equals(decode.identity);
+        if (!changed && decode.complete && !decode.completedAsset.retryArtwork() && cache.get(station) != null)
+            return decode.progress = -1;
+        var asset = DabArtworkAssets.slideshow(assetKey, service.motUrl(), dls, service.label(), logoUrl,
+                service.hdMot(), coverArt, libraryArt, playlist);
+        boolean replacement = !changed && decode.complete && asset != null && asset != decode.completedAsset;
+        if (replacement && Arrays.equals(asset.bytes(), decode.completedAsset.bytes())) {
+            decode.completedAsset = asset;
+            replacement = false;
+        }
+        if (changed || replacement) {
             decode.identity = identity;
             decode.complete = false;
             long phase = Math.floorMod(tick + (long) mux.id().hashCode() + service.sid().hashCode(), loop);
             decode.start = phase == 0 ? tick : tick + loop - phase;
         }
         if (decode.complete && cache.get(station) != null) return decode.progress = -1;
-        var asset = DabArtworkAssets.slideshow(assetKey, service.motUrl(), dls, service.label(), logoUrl,
-                service.hdMot(), coverArt, libraryArt, playlist);
         long elapsed = tick - decode.start;
         if (elapsed < 0) return decode.progress = 0;
         if (elapsed < loop) return decode.progress = (int) (100 * elapsed / loop);
@@ -254,6 +264,7 @@ public final class DabArtwork {
             cache.put(station, new CachedSlide(asset.bytes(), System.currentTimeMillis(), asset.largeThumbnail()));
             while (cache.size() > cacheLimit) cache.remove(cache.keySet().iterator().next());
             decode.complete = true;
+            decode.completedAsset = asset;
             return decode.progress = -1;
         }
         decode.start += (elapsed / loop + (elapsed % loop == 0 ? 0 : 1)) * loop;

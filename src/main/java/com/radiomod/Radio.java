@@ -603,7 +603,7 @@ public class Radio {
     }
 
     private void registerPayloadHandlers(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("12");
+        PayloadRegistrar registrar = event.registrar("13");
         registrar.playToClient(SyncLinkLinesPayload.TYPE, SyncLinkLinesPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.radiomod.client.LinkLineRenderer.receive(payload)));
@@ -1067,7 +1067,7 @@ public class Radio {
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         TerrainSurvey.start(event.getServer());
-        AudioLibraryManager.prepareYouTubeTools();
+        AudioLibraryManager.logMissingImportTools();
     }
 
     @SubscribeEvent
@@ -1092,6 +1092,13 @@ public class Radio {
     @SubscribeEvent
     public void onRegisterCommands(RegisterCommandsEvent event) {
         var root = Commands.literal("radiomod").requires(source -> source.hasPermission(2));
+        root.then(Commands.literal("dependencies").then(Commands.literal("recheck").executes(context -> {
+            var source = context.getSource();
+            source.sendSuccess(() -> Component.literal("Checking locally installed Radio+ dependencies…"), false);
+            AudioLibraryManager.recheckDependencies().thenAccept(message ->
+                    source.getServer().execute(() -> source.sendSystemMessage(Component.literal(message))));
+            return 1;
+        })));
         root.then(Commands.literal("blocksperkm")
                 .executes(context -> {
                     context.getSource().sendSuccess(Radio::distanceScaleMessage, false);
@@ -1242,7 +1249,8 @@ public class Radio {
                                 receiver.isMuted() ? "" : sample.sourceUrl(), receiver.isDab(),
                                 receiver.isDab() || receiver.isMuted() ? 0 : (float) fmProfile.noise(),
                                 receiver.isMuted() ? 0 : receiver.isDab() ? 1 : (float) fmProfile.audio(),
-                                receiver.isDab() ? 0 : (float) fmProfile.distortion(), receiver.getVolume()));
+                                receiver.isDab() ? 0 : (float) fmProfile.distortion(),
+                                !receiver.isDab(), !receiver.isDab() && fmProfile.mono(), receiver.getVolume()));
                         if (receiver instanceof TechnisatReceiverBlockEntity technisat) {
                             SyncDx3PlayerPayload info = sample.info();
                             int frequency = technisat.getRadioMode() == RadioItem.MODE_DAB

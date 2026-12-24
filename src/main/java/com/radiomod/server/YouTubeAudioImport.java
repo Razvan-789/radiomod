@@ -3,11 +3,9 @@ package com.radiomod.server;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -21,7 +19,6 @@ import java.util.regex.Pattern;
 
 final class YouTubeAudioImport {
     private static final String MANIFEST = "/radio-youtube-tools/tools.properties";
-    private static final long MAX_TOOL_BYTES = 64L * 1024 * 1024;
     private static final Pattern VIDEO_ID = Pattern.compile("[A-Za-z0-9_-]{11}");
     private static final Pattern LIST_ID = Pattern.compile("[A-Za-z0-9_-]{8,100}");
     private static final Pattern PROGRESS = Pattern.compile("^RADIO_PROGRESS: *([0-9]+(?:\\.[0-9]+)?)%.*");
@@ -103,77 +100,62 @@ final class YouTubeAudioImport {
             if (input == null) throw new IOException("YouTube tool manifest is missing");
             manifest.load(input);
         }
-        Path executable = install(binary, directory, manifest);
-        Path runtime = install(js, directory, manifest);
+        Path executable = resolveTool(binary, "yt-dlp", directory, manifest);
+        Path runtime = resolveTool(js, "qjs", directory, manifest);
+        if (executable == null || runtime == null) {
+            String missing = executable == null && runtime == null ? "yt-dlp and QuickJS"
+                    : executable == null ? "yt-dlp" : "QuickJS";
+            throw new IOException("Missing " + missing + ". Install manually on the host (PATH or radio-tools/youtube), then run /radiomod dependencies recheck");
+        }
         return new ArrayList<>(List.of(executable.toString(), "--ignore-config", "--no-cache-dir",
                 "--no-js-runtimes", "--js-runtimes", "quickjs:" + runtime, "--no-warnings",
                 "--socket-timeout", "15", "--retries", "1"));
     }
 
-    private static Path install(String name, Path directory, Properties manifest) throws IOException {
-        String expected = manifest.getProperty(name);
-        if (expected == null) throw new IOException("Missing checksum for " + name);
-        Files.createDirectories(directory);
-        Path target = directory.resolve(name + "-" + expected.substring(0, 12) + (name.endsWith(".exe") ? ".exe" : ""));
-        try {
-            MessageDigest hash = MessageDigest.getInstance("SHA-256");
-            if (Files.isRegularFile(target)) {
-                try (var stream = new DigestInputStream(Files.newInputStream(target), hash)) {
-                    stream.transferTo(java.io.OutputStream.nullOutputStream());
-                }
-                if (HexFormat.of().formatHex(hash.digest()).equals(expected)) {
-                    makeExecutable(target, name);
-                    return target.toAbsolutePath();
-                }
-            }
-            Path temporary = Files.createTempFile(directory, "tool-", ".tmp");
-            try {
-                boolean quickJs = name.startsWith("qjs-");
-                String repository = quickJs ? "quickjs-ng/quickjs" : "yt-dlp/yt-dlp";
-                String version = manifest.getProperty(quickJs ? "quickjs.version" : "yt-dlp.version");
-                var release = URI.create("https://github.com/" + repository + "/releases/download/" + version + "/" + name);
-                downloadTool(release, temporary, hash);
-                if (!HexFormat.of().formatHex(hash.digest()).equals(expected))
-                    throw new IOException(name + " failed checksum verification");
-                makeExecutable(temporary, name);
-                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temporary);
-            }
-            return target.toAbsolutePath();
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IOException("SHA-256 unavailable", impossible);
+    private static Path resolveTool(String releaseName, String command, Path directory, Properties manifest) throws IOException {
+        boolean windows = releaseName.endsWith(".exe");
+        String commandName = windows ? command + ".exe" : command;
+        for (String name : List.of(releaseName, commandName)) {
+            Path local = directory.resolve(name);
+            if (isExecutable(local)) return local.toAbsolutePath();
         }
+
+        // Reuse tools placed by older Radio+ releases after verifying the cached executable.
+        String expected = manifest.getProperty(releaseName);
+        if (expected != null) {
+            Path cached = directory.resolve(releaseName + "-" + expected.substring(0, 12) + (windows ? ".exe" : ""));
+            if (isExecutable(cached)) {
+                try {
+                    MessageDigest hash = MessageDigest.getInstance("SHA-256");
+                    try (var stream = new DigestInputStream(Files.newInputStream(cached), hash)) {
+                        stream.transferTo(java.io.OutputStream.nullOutputStream());
+                    }
+                    if (HexFormat.of().formatHex(hash.digest()).equals(expected)) return cached.toAbsolutePath();
+                } catch (NoSuchAlgorithmException impossible) {
+                    throw new IOException("SHA-256 unavailable", impossible);
+                } catch (IOException ignored) {
+                    // An unreadable cache does not prevent finding a manually installed tool.
+                }
+            }
+        }
+
+        String path = System.getenv("PATH");
+        if (path != null) {
+            for (String entry : path.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+                if (entry.isBlank()) continue;
+                try {
+                    Path installed = Path.of(entry).resolve(commandName);
+                    if (isExecutable(installed)) return installed.toAbsolutePath();
+                } catch (java.nio.file.InvalidPathException ignored) {
+                    // Skip malformed PATH entries.
+                }
+            }
+        }
+        return null;
     }
 
-    private static void downloadTool(URI release, Path destination, MessageDigest hash) throws IOException {
-        var connection = (javax.net.ssl.HttpsURLConnection) release.toURL().openConnection();
-        connection.setConnectTimeout(15_000);
-        connection.setReadTimeout(15_000);
-        long started = System.nanoTime();
-        try (var input = new DigestInputStream(connection.getInputStream(), hash);
-             var output = Files.newOutputStream(destination)) {
-            long length = connection.getContentLengthLong();
-            if (length > MAX_TOOL_BYTES) throw new IOException("YouTube tool download is too large");
-            byte[] buffer = new byte[64 * 1024];
-            long received = 0;
-            for (int count; (count = input.read(buffer)) != -1; ) {
-                if (Thread.currentThread().isInterrupted())
-                    throw new InterruptedIOException("YouTube tool setup stopped");
-                if (System.nanoTime() - started > TimeUnit.MINUTES.toNanos(3))
-                    throw new IOException("YouTube tool download timed out");
-                received += count;
-                if (received > MAX_TOOL_BYTES) throw new IOException("YouTube tool download is too large");
-                output.write(buffer, 0, count);
-            }
-        } finally {
-            connection.disconnect();
-        }
-    }
-
-    private static void makeExecutable(Path file, String name) throws IOException {
-        if (!name.endsWith(".exe") && !Files.isExecutable(file) && !file.toFile().setExecutable(true, true))
-            throw new IOException("Could not make " + name + " executable");
+    private static boolean isExecutable(Path path) {
+        return Files.isRegularFile(path) && Files.isExecutable(path);
     }
 
     static Collection list(List<String> tool, Request request, Path directory) throws IOException {
