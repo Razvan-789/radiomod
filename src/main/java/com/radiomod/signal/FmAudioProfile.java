@@ -12,7 +12,8 @@ public final class FmAudioProfile {
         double weak = Math.max(unit((20 - strength) / 25), unit((16 - snr) / 18));
         double narrow = unit((180.0 - bandwidth) / 130);
         double wide = unit((bandwidth - 200.0) / 200) * unit((35 - strength) / 35);
-        double reflections = unit(multipath / 5);
+        // Make reflections subtle under strong reception and more audible near the capture limit.
+        double reflections = unit(multipath / 5) * (0.10 + 0.25 * weak);
         // Keep programme level steady through weak reception. Only blend it out at the capture limit.
         double capture = unit(Math.min((strength + 5) / 5, (snr + 2) / 5));
         double background = 0.20 * Math.pow(unit((50 - strength) / 50), 1.4);
